@@ -62,7 +62,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57
 
 LABEL org.opencontainers.image.title="GTT Cloud" \
       org.opencontainers.image.description="The self-hosted cloud server of Gameplay Time Tracker, with its web UI" \
-      org.opencontainers.image.source="https://github.com/PeterKelemen2/gtt-server" \
+      org.opencontainers.image.source="https://github.com/GameplayTimeTracker/gtt-server" \
       org.opencontainers.image.licenses="GPL-3.0-only"
 
 # Owned by root, not writable by the server: a bug cannot replace its own binary.

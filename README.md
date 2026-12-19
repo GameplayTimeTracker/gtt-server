@@ -1,6 +1,6 @@
 # GTT Cloud
 
-The optional, self-hosted server of [Gameplay Time Tracker](https://github.com/PeterKelemen2/gtt-desktop),
+The optional, self-hosted server of [Gameplay Time Tracker](https://github.com/GameplayTimeTracker/gtt-desktop),
 shipped as one Docker image: a Rust server (axum, Postgres 17) with its Vue 3 web UI embedded.
 
 - sync of sessions and save backups between your PCs
@@ -19,9 +19,9 @@ shipped as one Docker image: a Rust server (axum, Postgres 17) with its Vue 3 we
 
 | Repository | Contents |
 |---|---|
-| [gtt-desktop](https://github.com/PeterKelemen2/gtt-desktop) | GTT Desktop, and `@gtt/ui`, which this web UI uses |
+| [gtt-desktop](https://github.com/GameplayTimeTracker/gtt-desktop) | GTT Desktop, and `@gtt/ui`, which this web UI uses |
 | **gtt-server** (this one) | `crates/cloud-server`, `apps/cloud-web`, `docker/` |
-| [gtt-common](https://github.com/PeterKelemen2/gtt-common) | `protocol` and `sgdb`, pinned by tag in `Cargo.toml` |
+| [gtt-common](https://github.com/GameplayTimeTracker/gtt-common) | `protocol` and `sgdb`, pinned by tag in `Cargo.toml` |
 
 ## Development
 
