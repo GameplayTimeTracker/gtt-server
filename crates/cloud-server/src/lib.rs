@@ -25,6 +25,7 @@ pub mod server;
 pub mod settings;
 pub mod sgdb_proxy;
 pub mod stats;
+pub mod storage;
 #[cfg(test)]
 mod testing;
 pub mod users;
@@ -50,6 +51,7 @@ pub use assets::{Asset, AssetSource, Embedded};
 pub use auth::{Hasher, limits::Limits};
 pub use config::{Config, ConfigError};
 pub use error::ApiError;
+pub use storage::{BlobStore, LocalBlobStore};
 
 /// What every handler can reach. Cheap to clone.
 #[derive(Clone)]
@@ -59,6 +61,8 @@ pub struct AppState {
     hasher: Arc<Hasher>,
     limits: Arc<Limits>,
     assets: web::SharedAssets,
+    /// The files of blobs and uploads: a [`LocalBlobStore`] on `GTT_DATA_DIR` ([`storage`]).
+    blobs: Arc<dyn BlobStore>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
@@ -66,15 +70,24 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests. The rate limits
-    /// start empty, on the monotonic clock; `main` also starts their pruner ([`AppState::spawn_housekeeping`]).
-    pub fn new(db: PgPool, config: Config, hasher: Arc<Hasher>, assets: impl AssetSource) -> Self {
+    /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests. `blobs` is the blob
+    /// store: in production the [`LocalBlobStore`] that `main` opened on `config.data_dir`, in tests one in a temp
+    /// folder. The rate limits start empty, on the monotonic clock; `main` also starts their pruner
+    /// ([`AppState::spawn_housekeeping`]).
+    pub fn new(
+        db: PgPool,
+        config: Config,
+        hasher: Arc<Hasher>,
+        assets: impl AssetSource,
+        blobs: Arc<dyn BlobStore>,
+    ) -> Self {
         Self {
             db,
             config: Arc::new(config),
             hasher,
             limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
+            blobs,
             sgdb: None,
             proxy_warning_sent: Arc::default(),
         }
@@ -135,6 +148,11 @@ impl AppState {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The blob store.
+    pub fn blobs(&self) -> &Arc<dyn BlobStore> {
+        &self.blobs
     }
 
     pub(crate) fn proxy_warning_sent(&self) -> &AtomicBool {

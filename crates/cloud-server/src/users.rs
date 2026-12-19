@@ -22,6 +22,11 @@ pub struct NewUser<'a> {
     pub display_name: Option<&'a str>,
     pub must_change_password: bool,
     pub role_id: Uuid,
+    /// The storage quota in bytes; `None` is unlimited. Every way of creating a user passes
+    /// `GTT_DEFAULT_QUOTA_BYTES` ([ADR 0064]); only an admin sets unlimited later.
+    ///
+    /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+    pub storage_quota_bytes: Option<u64>,
 }
 
 /// Inserts the user and its role. Returns the new ID. A taken email or username is `users.email_taken` or
@@ -37,8 +42,9 @@ pub async fn insert(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid,
 async fn insert_row(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid, ApiError> {
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO users (id, email, username, password_hash, display_name, must_change_password, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now())",
+        "INSERT INTO users (id, email, username, password_hash, display_name, must_change_password,
+                            storage_quota_bytes, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now())",
     )
     .bind(id)
     .bind(user.email)
@@ -46,6 +52,11 @@ async fn insert_row(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid,
     .bind(user.password_hash)
     .bind(user.display_name)
     .bind(user.must_change_password)
+    // At most 2^53 - 1 (the config's range), so it fits a bigint.
+    .bind(
+        user.storage_quota_bytes
+            .map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)),
+    )
     .execute(&mut *conn)
     .await
     .map_err(map_unique_violation)?;
@@ -380,6 +391,7 @@ mod tests {
             display_name: None,
             must_change_password: false,
             role_id,
+            storage_quota_bytes: None,
         }
     }
 

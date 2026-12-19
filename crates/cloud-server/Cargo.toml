@@ -10,6 +10,7 @@ anyhow.workspace = true
 argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
+bytes.workspace = true
 chacha20poly1305.workspace = true
 getrandom.workspace = true
 governor.workspace = true
@@ -23,6 +24,8 @@ hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "
 ipnet.workspace = true
 protocol.workspace = true
 rust-embed.workspace = true
+# The blob store's statvfs (crate::storage). The server is Linux only.
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The SGDB proxy's upstream (ADR 0046): the desktop's client, HTTPS only, no redirects, with timeouts and size caps.
@@ -35,8 +38,9 @@ sqlx = { workspace = true, features = ["postgres", "time"] }
 subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
-# `io-util`: the healthcheck reads and writes a plain TCP stream.
-tokio = { workspace = true, features = ["net", "io-util"] }
+# `io-util`: the healthcheck reads and writes a plain TCP stream. `fs`: the blob store reads blob files
+# (crate::storage).
+tokio = { workspace = true, features = ["net", "io-util", "fs"] }
 # `Service`: the accept loop calls the router's make-service (`crate::server`).
 tower.workspace = true
 tower-http = { workspace = true, features = ["timeout", "trace"] }

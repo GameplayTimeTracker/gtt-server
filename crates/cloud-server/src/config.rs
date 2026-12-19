@@ -13,6 +13,11 @@
 //! | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin        |
 //! | `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin        |
 //! | `GTT_SGDB_API_KEY` or `_FILE`             | unset                 | Turns on the SGDB proxy (ADR 0046)         |
+//! | `GTT_DATA_DIR`                            | required              | The data volume, an absolute path (0061)   |
+//! | `GTT_DEFAULT_QUOTA_BYTES`                 | 10 GiB                | Storage quota of a new user (ADR 0064)     |
+//! | `GTT_MAX_BLOB_BYTES`                      | 4 GiB                 | The largest single blob (ADR 0061)         |
+//! | `GTT_MIN_FREE_BYTES`                      | 2 GiB                 | Free space below which uploads stop (0061) |
+//! | `GTT_TRASH_RETENTION_DAYS`                | `30`                  | Days in the trash before the purge (0062)  |
 //!
 //! Rules:
 //! - An empty value counts as unset.
@@ -20,7 +25,11 @@
 //! - An invalid value is a [`ConfigError`] that names the variable. Errors and `Debug` output never contain a secret.
 //!
 //! [`Config::from_lookup`] reads from any source, so the tests do not touch the process environment. [`bind_from_env`]
-//! reads `GTT_BIND` alone, for the healthcheck.
+//! reads `GTT_BIND` alone, for the healthcheck, and [`database_from_env`] the database URL alone, for
+//! `reset-password`: neither needs `GTT_DATA_DIR`. Byte sizes are whole numbers of bytes, at most 2^53 - 1, so the web
+//! UI's `number` holds them exactly ([ADR 0059]).
+//!
+//! [ADR 0059]: ../../../docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
 //!
 //! [cloud.md § Configuration]: ../../../docs/architecture/cloud.md#configuration
 
@@ -41,6 +50,17 @@ pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_BOOTSTRAP_USERNAME: &str = "admin";
+const GIB: u64 = 1024 * 1024 * 1024;
+/// The largest byte size any setting takes: 2^53 - 1, the largest integer a JavaScript `number` holds exactly.
+pub const MAX_SAFE_BYTES: u64 = (1 << 53) - 1;
+pub const DEFAULT_QUOTA_BYTES: u64 = 10 * GIB;
+pub const DEFAULT_MAX_BLOB_BYTES: u64 = 4 * GIB;
+/// The smallest `GTT_MAX_BLOB_BYTES`: 1 MiB.
+pub const MIN_MAX_BLOB_BYTES: u64 = 1024 * 1024;
+pub const DEFAULT_MIN_FREE_BYTES: u64 = 2 * GIB;
+pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
+/// The largest `GTT_TRASH_RETENTION_DAYS`: about 10 years.
+pub const MAX_TRASH_RETENTION_DAYS: u32 = 3650;
 
 const BIND: &str = "GTT_BIND";
 const DATABASE_URL: &str = "GTT_DATABASE_URL";
@@ -56,6 +76,11 @@ const BOOTSTRAP_PASSWORD: &str = "GTT_BOOTSTRAP_ADMIN_PASSWORD";
 const BOOTSTRAP_PASSWORD_FILE: &str = "GTT_BOOTSTRAP_ADMIN_PASSWORD_FILE";
 const SGDB_API_KEY: &str = "GTT_SGDB_API_KEY";
 const SGDB_API_KEY_FILE: &str = "GTT_SGDB_API_KEY_FILE";
+const DATA_DIR: &str = "GTT_DATA_DIR";
+const DEFAULT_QUOTA: &str = "GTT_DEFAULT_QUOTA_BYTES";
+const MAX_BLOB: &str = "GTT_MAX_BLOB_BYTES";
+const MIN_FREE: &str = "GTT_MIN_FREE_BYTES";
+const TRASH_RETENTION_DAYS: &str = "GTT_TRASH_RETENTION_DAYS";
 /// The longest SGDB API key accepted, as on the desktop.
 pub const SGDB_API_KEY_MAX_CHARS: usize = 128;
 
@@ -84,6 +109,23 @@ pub struct Config {
     ///
     /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
     pub sgdb_api_key: Option<Redacted<String>>,
+    /// The data volume: `blobs/` and `tmp/uploads/` live under it ([ADR 0061]). An absolute path; whether it exists
+    /// and is writable is checked when the blob store opens ([`crate::storage::LocalBlobStore::open`]).
+    ///
+    /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
+    pub data_dir: PathBuf,
+    /// The storage quota every new user gets, in bytes ([ADR 0064]).
+    ///
+    /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+    pub default_quota_bytes: u64,
+    /// The largest declared size of an upload, in bytes; more is `422 uploads.blob_too_large`.
+    pub max_blob_bytes: u64,
+    /// New uploads are refused with `503 storage.disk_full` when the data volume has less free space than this.
+    pub min_free_bytes: u64,
+    /// Days a snapshot stays in the trash before the purge job deletes it ([ADR 0062]).
+    ///
+    /// [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+    pub trash_retention_days: u32,
 }
 
 /// The first admin, from the environment.
@@ -237,6 +279,21 @@ impl Config {
             .map(|key| parse_sgdb_api_key(key).map(Redacted))
             .transpose()?;
 
+        let data_dir = parse_data_dir(source.get(DATA_DIR)?)?;
+        let default_quota_bytes =
+            source.number(DEFAULT_QUOTA, DEFAULT_QUOTA_BYTES, 0..=MAX_SAFE_BYTES)?;
+        let max_blob_bytes = source.number(
+            MAX_BLOB,
+            DEFAULT_MAX_BLOB_BYTES,
+            MIN_MAX_BLOB_BYTES..=MAX_SAFE_BYTES,
+        )?;
+        let min_free_bytes = source.number(MIN_FREE, DEFAULT_MIN_FREE_BYTES, 0..=MAX_SAFE_BYTES)?;
+        let trash_retention_days = source.number(
+            TRASH_RETENTION_DAYS,
+            DEFAULT_TRASH_RETENTION_DAYS,
+            1..=MAX_TRASH_RETENTION_DAYS,
+        )?;
+
         Ok(Self {
             bind,
             database: Redacted(database),
@@ -247,8 +304,32 @@ impl Config {
             hash_concurrency,
             bootstrap_admin,
             sgdb_api_key,
+            data_dir,
+            default_quota_bytes,
+            max_blob_bytes,
+            min_free_bytes,
+            trash_retention_days,
         })
     }
+}
+
+/// `GTT_DATA_DIR`: required, and an absolute path, so the folder does not depend on the working directory.
+fn parse_data_dir(value: Option<String>) -> Result<PathBuf, ConfigError> {
+    let Some(value) = value else {
+        return Err(invalid(
+            DATA_DIR,
+            "is required to serve: set it to the absolute path of the data volume, such as /data (the image sets \
+             /data)",
+        ));
+    };
+    let path = PathBuf::from(&value);
+    if !path.is_absolute() {
+        return Err(invalid(
+            DATA_DIR,
+            format!("`{value}` is not an absolute path; give one such as /data"),
+        ));
+    }
+    Ok(path)
 }
 
 /// 1 to 128 ASCII letters and digits. The error names the variable, never the value.
@@ -325,6 +406,35 @@ where
                     format!("`{value}` is not an IP address and port, such as {DEFAULT_BIND}"),
                 )
             }),
+        }
+    }
+
+    /// A whole number in `range`, or `default` when unset.
+    fn number<T>(
+        &self,
+        name: &'static str,
+        default: T,
+        range: std::ops::RangeInclusive<T>,
+    ) -> Result<T, ConfigError>
+    where
+        T: FromStr + PartialOrd + fmt::Display,
+    {
+        match self.get(name)? {
+            None => Ok(default),
+            Some(value) => value
+                .parse::<T>()
+                .ok()
+                .filter(|n| range.contains(n))
+                .ok_or_else(|| {
+                    invalid(
+                        name,
+                        format!(
+                            "`{value}` is not a whole number from {} to {}",
+                            range.start(),
+                            range.end()
+                        ),
+                    )
+                }),
         }
     }
 
@@ -480,12 +590,20 @@ mod tests {
 
     const DB_URL: &str = "postgres://gtt:hunter2-db-secret@db:5432/gtt";
 
-    /// Parses `vars` as the environment and `files` as the file system.
+    /// The data folder of the tests: the system's temp dir, which is absolute. Parsing never touches it.
+    fn temp_data_dir() -> String {
+        env::temp_dir().to_str().unwrap().to_owned()
+    }
+
+    /// Parses `vars` as the environment and `files` as the file system. `GTT_DATA_DIR` is [`temp_data_dir`] unless
+    /// `vars` sets it (`""` to leave it unset).
     fn parse_with(vars: &[(&str, &str)], files: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let vars: HashMap<String, String> = vars
+        let mut vars: HashMap<String, String> = vars
             .iter()
             .map(|&(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
+        vars.entry(DATA_DIR.to_owned())
+            .or_insert_with(temp_data_dir);
         let files: HashMap<PathBuf, String> = files
             .iter()
             .map(|&(k, v)| (PathBuf::from(k), v.to_owned()))
@@ -520,7 +638,7 @@ mod tests {
 
     #[test]
     fn the_database_url_alone_is_read_for_the_cli() {
-        // Other settings may be missing or broken: only the URL counts.
+        // Other settings may be missing or broken: only the URL counts. GTT_DATA_DIR is not needed.
         let lookup = |vars: Vec<(&'static str, &'static str)>| {
             move |name: &'static str| {
                 Ok(vars
@@ -534,6 +652,7 @@ mod tests {
                 (DATABASE_URL, DB_URL),
                 (SGDB_API_KEY, "not a key!"),
                 (BIND, "nonsense"),
+                (MAX_BLOB, "0"),
             ]),
             |_| unreachable!(),
         )
@@ -600,6 +719,10 @@ mod tests {
         assert!(config.bootstrap_admin.is_none());
         assert_eq!(config.database.expose().get_host(), "db");
         assert_eq!(config.database.expose().get_database(), Some("gtt"));
+        assert_eq!(config.default_quota_bytes, 10 * 1024 * 1024 * 1024);
+        assert_eq!(config.max_blob_bytes, 4 * 1024 * 1024 * 1024);
+        assert_eq!(config.min_free_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(config.trash_retention_days, 30);
 
         assert!(matches!(
             parse(&[]),
@@ -856,6 +979,80 @@ mod tests {
             let text = error_text(parse_db(vars));
             assert!(text.contains("is set, but"), "{vars:?}: {text}");
             assert!(!text.contains("correct horse"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_data_dir_is_required_and_absolute() {
+        let config = parse_db(&[(DATA_DIR, "/data")]).unwrap();
+        assert_eq!(config.data_dir, PathBuf::from("/data"));
+        assert_eq!(
+            parse_db(&[]).unwrap().data_dir,
+            PathBuf::from(temp_data_dir())
+        );
+
+        // Unset (empty counts as unset).
+        let text = error_text(parse_db(&[(DATA_DIR, "")]));
+        assert!(text.starts_with(DATA_DIR), "{text}");
+        assert!(
+            text.contains("required") && text.contains("/data"),
+            "{text}"
+        );
+
+        for relative in ["data", "./data", "../data", "~/data"] {
+            let text = error_text(parse_db(&[(DATA_DIR, relative)]));
+            assert!(text.starts_with(DATA_DIR), "{relative}: {text}");
+            assert!(text.contains("not an absolute path"), "{relative}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_storage_settings_are_parsed_in_their_ranges() {
+        let config = parse_db(&[
+            (DEFAULT_QUOTA, "0"),
+            (MAX_BLOB, "1048576"),
+            (MIN_FREE, "0"),
+            (TRASH_RETENTION_DAYS, "1"),
+        ])
+        .unwrap();
+        assert_eq!(config.default_quota_bytes, 0);
+        assert_eq!(config.max_blob_bytes, 1024 * 1024);
+        assert_eq!(config.min_free_bytes, 0);
+        assert_eq!(config.trash_retention_days, 1);
+
+        let max = "9007199254740991";
+        let config = parse_db(&[
+            (DEFAULT_QUOTA, max),
+            (MAX_BLOB, max),
+            (MIN_FREE, max),
+            (TRASH_RETENTION_DAYS, "3650"),
+        ])
+        .unwrap();
+        assert_eq!(config.default_quota_bytes, MAX_SAFE_BYTES);
+        assert_eq!(config.max_blob_bytes, MAX_SAFE_BYTES);
+        assert_eq!(config.min_free_bytes, MAX_SAFE_BYTES);
+        assert_eq!(config.trash_retention_days, 3650);
+
+        for (name, value) in [
+            (DEFAULT_QUOTA, "9007199254740992"),
+            (DEFAULT_QUOTA, "-1"),
+            (DEFAULT_QUOTA, "10GiB"),
+            (DEFAULT_QUOTA, "1.5"),
+            (MAX_BLOB, "1048575"),
+            (MAX_BLOB, "0"),
+            (MAX_BLOB, "9007199254740992"),
+            (MIN_FREE, "9007199254740992"),
+            (MIN_FREE, "lots"),
+            (TRASH_RETENTION_DAYS, "0"),
+            (TRASH_RETENTION_DAYS, "3651"),
+            (TRASH_RETENTION_DAYS, "thirty"),
+        ] {
+            let text = error_text(parse_db(&[(name, value)]));
+            assert!(text.starts_with(name), "{name}={value}: {text}");
+            assert!(
+                text.contains("is not a whole number from"),
+                "{name}={value}: {text}"
+            );
         }
     }
 

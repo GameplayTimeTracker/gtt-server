@@ -104,9 +104,17 @@ pub async fn at_startup(
         tx.rollback().await?;
         return Ok(users_exist(conn, config).await?);
     }
-    let user_id = create_admin(&mut tx, &email, &username, &password_hash, "env", None)
-        .await
-        .map_err(|error| anyhow::anyhow!("cannot create the bootstrap admin: {error}"))?;
+    let user_id = create_admin(
+        &mut tx,
+        &email,
+        &username,
+        &password_hash,
+        config.default_quota_bytes,
+        "env",
+        None,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("cannot create the bootstrap admin: {error}"))?;
     tx.commit().await?;
     tracing::info!(%user_id, "created the first admin from GTT_BOOTSTRAP_ADMIN_*");
     Ok(StartupOutcome::EnvAdminCreated { user_id })
@@ -157,6 +165,7 @@ async fn create_admin(
     email: &str,
     username: &str,
     password_hash: &str,
+    storage_quota_bytes: u64,
     via: &str,
     ip: Option<IpAddr>,
 ) -> Result<Uuid, ApiError> {
@@ -169,6 +178,7 @@ async fn create_admin(
             display_name: None,
             must_change_password: false,
             role_id: ADMIN_ROLE_ID,
+            storage_quota_bytes: Some(storage_quota_bytes),
         },
     )
     .await?;
@@ -196,6 +206,8 @@ pub struct Setup<'a> {
     pub email: &'a str,
     pub username: &'a str,
     pub password_hash: &'a str,
+    /// `GTT_DEFAULT_QUOTA_BYTES`.
+    pub storage_quota_bytes: u64,
     pub ip: Option<IpAddr>,
     pub user_agent: Option<&'a str>,
 }
@@ -231,6 +243,7 @@ pub async fn complete_setup(
         setup.email,
         setup.username,
         setup.password_hash,
+        setup.storage_quota_bytes,
         "setup_token",
         setup.ip,
     )

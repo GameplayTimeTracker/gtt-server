@@ -282,6 +282,13 @@ export type ServerInfo = {
 	setup_required: boolean,
 	/**  The sync API version: [`API_VERSION`]. An M5 server does not send it and reads as `0`. */
 	api_version?: number,
+	/**
+	 *  Whether the server has save storage: an S1 server always sends `true`. An M6 server does not send it and
+	 *  reads as `false`; a client then keeps session sync and hides cloud backups ([ADR 0059]).
+	 * 
+	 *  [ADR 0059]: ../../../docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
+	 */
+	save_storage?: boolean,
 };
 
 /**  One web session of the caller: `GET /api/v1/me/sessions`. */
@@ -413,6 +420,13 @@ export type UserGame = {
 	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
 	verified: boolean,
 	created_at: string,
+	/**
+	 *  The number of live snapshots on the server (S1). For the desktop's "Restore saves from an existing game?"
+	 *  step; it says that saves exist, not what they hold. An M6 server does not send it: `0`.
+	 */
+	snapshot_count?: number,
+	/**  The client time of the newest live snapshot; `null` without one, and from an M6 server. */
+	latest_snapshot_at?: string | null,
 };
 
 /**  `GET /api/v1/user-games/{id}`: the user game with its totals. */

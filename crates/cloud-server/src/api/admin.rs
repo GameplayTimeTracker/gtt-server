@@ -130,6 +130,7 @@ pub async fn create_user(
             display_name: None,
             must_change_password: true,
             role_id,
+            storage_quota_bytes: Some(state.config().default_quota_bytes),
         },
     )
     .await?;

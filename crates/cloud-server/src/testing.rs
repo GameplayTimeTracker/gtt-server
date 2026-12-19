@@ -34,7 +34,7 @@ use sqlx::{
 };
 
 use crate::{
-    AppState, AssetSource, Config,
+    AppState, AssetSource, Config, LocalBlobStore,
     auth::{Hasher, password::test_params},
     config::Redacted,
 };
@@ -62,13 +62,36 @@ macro_rules! db_test {
 }
 pub(crate) use db_test;
 
-/// A config for tests that never reach a database.
+/// A config for tests that never reach a database. `GTT_DATA_DIR` is the system's temp folder, which no test writes
+/// to: the app state helpers below replace it with the folder of their own temp blob store ([`blob_store`]).
 pub(crate) fn config() -> Config {
+    let data_dir = std::env::temp_dir();
     Config::from_lookup(
-        |name| Ok((name == "GTT_DATABASE_URL").then(|| "postgres://gtt@127.0.0.1:1/gtt".to_owned())),
+        |name| match name {
+            "GTT_DATABASE_URL" => Ok(Some("postgres://gtt@127.0.0.1:1/gtt".to_owned())),
+            "GTT_DATA_DIR" => Ok(Some(data_dir.to_str().unwrap().to_owned())),
+            _ => Ok(None),
+        },
         |_| unreachable!("no _FILE variable is set"),
     )
     .expect("the test config is valid")
+}
+
+/// A blob store in a new temp folder, deleted with the store (and so with the app state that holds it).
+pub(crate) fn blob_store() -> LocalBlobStore {
+    LocalBlobStore::temp()
+}
+
+/// An app state with a temp blob store; `config.data_dir` becomes its folder.
+fn state(
+    pool: PgPool,
+    mut config: Config,
+    hasher: Arc<Hasher>,
+    assets: impl AssetSource,
+) -> AppState {
+    let blobs = blob_store();
+    config.data_dir = blobs.data_dir().to_owned();
+    AppState::new(pool, config, hasher, assets, Arc::new(blobs))
 }
 
 /// A hasher with cheap parameters and `permits` slots.
@@ -87,7 +110,7 @@ pub(crate) fn state_without_db_with_config(config: Config, assets: impl AssetSou
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect_lazy_with(config.database.expose().clone());
-    AppState::new(pool, config, hasher(4), assets)
+    state(pool, config, hasher(4), assets)
 }
 
 /// Captures the log of the current thread, for tests that check what is logged. Every level, with the span fields.
@@ -143,5 +166,5 @@ pub(crate) fn state_with_config(
     assets: impl AssetSource,
 ) -> AppState {
     config.database = Redacted::new(PgConnectOptions::clone(&pool.connect_options()));
-    AppState::new(pool, config, hasher, assets)
+    state(pool, config, hasher, assets)
 }

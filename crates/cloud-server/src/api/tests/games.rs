@@ -660,3 +660,226 @@ db_test! {
         assert_eq!(server.count("SELECT count(*) FROM games").await, burst + 2);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// S1: retention on create, and the snapshot counts (ADR 0059, 0062)
+
+/// The retention columns of a user game, as `(auto_keep_last, auto_keep_days, auto_keep_rule, manual_keep_last,
+/// manual_keep_days, manual_keep_rule)`.
+type RetentionRow = (
+    Option<i32>,
+    Option<i32>,
+    String,
+    Option<i32>,
+    Option<i32>,
+    String,
+);
+
+impl Server {
+    async fn retention_of(&self, user_game: Uuid) -> RetentionRow {
+        sqlx::query_as(
+            "SELECT auto_keep_last, auto_keep_days, auto_keep_rule, manual_keep_last, manual_keep_days, manual_keep_rule
+             FROM user_games WHERE id = $1",
+        )
+        .bind(user_game)
+        .fetch_one(self.pool())
+        .await
+        .unwrap()
+    }
+
+    /// A snapshot of a user game, made on the server (no device), at `client_created_at`.
+    async fn add_snapshot(
+        &self,
+        user: Uuid,
+        user_game: Uuid,
+        client_created_at: &str,
+        deleted: bool,
+    ) {
+        sqlx::query(
+            "INSERT INTO save_snapshots (id, user_id, user_game_id, trigger, file_count, total_size, client_created_at,
+                                         deleted_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, 'manual', 0, 0, $3::timestamptz, CASE WHEN $4 THEN now() END, now())",
+        )
+        .bind(user)
+        .bind(user_game)
+        .bind(client_created_at)
+        .bind(deleted)
+        .execute(self.pool())
+        .await
+        .unwrap();
+    }
+}
+
+fn retention(auto_keep_last: Value, manual_keep_days: Value) -> Value {
+    json!({
+        "auto": { "keep_last": auto_keep_last, "keep_days": null, "rule": "and" },
+        "manual": { "keep_last": null, "keep_days": manual_keep_days, "rule": "or" },
+    })
+}
+
+fn default_retention_row() -> RetentionRow {
+    (None, Some(30), "or".to_owned(), None, None, "or".to_owned())
+}
+
+db_test! {
+    async fn resolve_applies_the_retention_only_when_it_creates_the_user_game(pool: PgPool) {
+        let server = Server::new(pool);
+        let (_, _, tokens) = server.alice_device().await;
+
+        // A new user game takes the item's policies.
+        let mut hades = item(Uuid::now_v7(), "Hades", Some(5254));
+        hades["retention"] = retention(json!(10), json!(365));
+        let results = server.resolve_ok(&tokens.access, json!([hades])).await;
+        let created = user_game_id(&results[0]);
+        let expected: RetentionRow = (Some(10), None, "and".to_owned(), None, Some(365), "or".to_owned());
+        assert_eq!(server.retention_of(created).await, expected);
+
+        // Another local game of the same catalog game finds that user game: its policies stay.
+        let mut again = item(Uuid::now_v7(), "Hades", Some(5254));
+        again["retention"] = retention(json!(1), json!(1));
+        let results = server.resolve_ok(&tokens.access, json!([again])).await;
+        assert_eq!(user_game_id(&results[0]), created);
+        assert_eq!(server.retention_of(created).await, expected);
+
+        // Without a policy, a new user game gets the defaults.
+        let results = server.resolve_ok(&tokens.access, json!([item(Uuid::now_v7(), "Celeste", Some(7))])).await;
+        assert_eq!(server.retention_of(user_game_id(&results[0])).await, default_retention_row());
+
+        // A value out of range rejects that item only; nothing is mapped or made for it.
+        let games_before = server.count("SELECT count(*) FROM user_games").await;
+        let mappings_before = server.count("SELECT count(*) FROM device_game_mappings").await;
+        let bad_local = Uuid::now_v7();
+        let mut bad = item(bad_local, "Hollow Knight", Some(9));
+        bad["retention"] = retention(json!(0), Value::Null);
+        let mut too_long = item(Uuid::now_v7(), "Hollow Knight", Some(9));
+        too_long["retention"] = retention(Value::Null, json!(3651));
+        let ok = item(Uuid::now_v7(), "Hades", Some(5254));
+        let results = server.resolve_ok(&tokens.access, json!([bad, too_long, ok])).await;
+        assert_eq!(results[0], json!({ "status": "rejected", "local_game_id": bad_local, "code": "validation.out_of_range" }));
+        assert_eq!(results[1]["code"], "validation.out_of_range");
+        assert_eq!(user_game_id(&results[2]), created);
+        assert_eq!(server.count("SELECT count(*) FROM user_games").await, games_before);
+        assert_eq!(server.count("SELECT count(*) FROM device_game_mappings").await, mappings_before + 1);
+    }
+}
+
+db_test! {
+    async fn map_applies_the_retention_only_when_it_creates_the_user_game(pool: PgPool) {
+        let server = Server::new(pool);
+        let (_, _, tokens) = server.alice_device().await;
+        let expected: RetentionRow = (Some(5), None, "and".to_owned(), None, Some(90), "or".to_owned());
+
+        // Unidentified: the new user game takes the policies.
+        let local = Uuid::now_v7();
+        let reply = server
+            .map(&tokens.access, local, json!({ "unidentified": true, "name": "Homebrew", "retention": retention(json!(5), json!(90)) }))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        let homebrew: Uuid = reply.json["user_game"]["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(server.retention_of(homebrew).await, expected);
+        // A retry keeps the mapping and its user game's policies.
+        let reply = server
+            .map(&tokens.access, local, json!({ "unidentified": true, "name": "Homebrew", "retention": retention(json!(1), json!(1)) }))
+            .await;
+        assert_eq!(reply.json["user_game"]["id"], json!(homebrew));
+        assert_eq!(server.retention_of(homebrew).await, expected);
+
+        // An existing user game, by ID: its policies stay.
+        let reply = server
+            .map(&tokens.access, Uuid::now_v7(), json!({ "user_game_id": homebrew, "name": "x", "retention": retention(json!(2), json!(2)) }))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        assert_eq!(server.retention_of(homebrew).await, expected);
+
+        // An SGDB ID: a new user game takes the policies; a second map to the same catalog game keeps them.
+        let reply = server
+            .map(&tokens.access, Uuid::now_v7(), json!({ "sgdb_id": 5254, "name": "Hades", "retention": retention(json!(5), json!(90)) }))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        let hades: Uuid = reply.json["user_game"]["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(server.retention_of(hades).await, expected);
+        let reply = server
+            .map(&tokens.access, Uuid::now_v7(), json!({ "sgdb_id": 5254, "name": "Hades", "retention": retention(json!(3), json!(3)) }))
+            .await;
+        assert_eq!(reply.json["user_game"]["id"], json!(hades));
+        assert_eq!(server.retention_of(hades).await, expected);
+        // Without a policy: the defaults.
+        let reply = server.map(&tokens.access, Uuid::now_v7(), json!({ "unidentified": true, "name": "Plain" })).await;
+        let plain: Uuid = reply.json["user_game"]["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(server.retention_of(plain).await, default_retention_row());
+
+        // Out of range: 422 with the field, and nothing is made.
+        let before = server.count("SELECT count(*) FROM user_games").await;
+        for (policy, field) in [
+            (retention(json!(0), Value::Null), "retention.auto.keep_last"),
+            (retention(json!(1001), Value::Null), "retention.auto.keep_last"),
+            (retention(Value::Null, json!(0)), "retention.manual.keep_days"),
+            (retention(Value::Null, json!(3651)), "retention.manual.keep_days"),
+        ] {
+            let reply = server
+                .map(&tokens.access, Uuid::now_v7(), json!({ "unidentified": true, "name": "x", "retention": policy }))
+                .await;
+            reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+            assert_eq!(reply.json["details"], json!({ field: "validation.out_of_range" }), "{field}");
+        }
+        assert_eq!(server.count("SELECT count(*) FROM user_games").await, before);
+    }
+}
+
+db_test! {
+    async fn user_games_carry_the_count_and_the_newest_time_of_their_live_snapshots(pool: PgPool) {
+        let server = Server::new(pool);
+        let (alice, cookie, tokens) = server.alice_device().await;
+        let hades_local = Uuid::now_v7();
+        let results = server
+            .resolve_ok(&tokens.access, json!([item(hades_local, "Hades", Some(5254)), item(Uuid::now_v7(), "Celeste", Some(7))]))
+            .await;
+        let (hades, celeste) = (user_game_id(&results[0]), user_game_id(&results[1]));
+        assert_eq!(results[0]["user_game"]["snapshot_count"], 0);
+        assert_eq!(results[0]["user_game"]["latest_snapshot_at"], Value::Null);
+
+        server.add_snapshot(alice, hades, "2026-12-01T10:00:00Z", false).await;
+        server.add_snapshot(alice, hades, "2026-12-03T10:00:00Z", false).await;
+        // In the trash: neither counted nor the newest.
+        server.add_snapshot(alice, hades, "2026-12-05T10:00:00Z", true).await;
+        server.add_snapshot(alice, celeste, "2026-11-01T08:30:00Z", true).await;
+
+        let check = |game: &Value| match game["id"].as_str().unwrap().parse::<Uuid>().unwrap() {
+            id if id == hades => {
+                assert_eq!(game["snapshot_count"], 2, "{game}");
+                assert_eq!(game["latest_snapshot_at"], "2026-12-03T10:00:00.000Z", "{game}");
+            }
+            id if id == celeste => {
+                assert_eq!(game["snapshot_count"], 0, "{game}");
+                assert_eq!(game["latest_snapshot_at"], Value::Null, "{game}");
+            }
+            id => panic!("unexpected user game {id}"),
+        };
+
+        // The list, with the cookie and with the device's token.
+        for reply in [
+            server.get("/api/v1/user-games").session(&cookie).send().await,
+            server.get("/api/v1/user-games").bearer(&tokens.access).send().await,
+        ] {
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+            let list = reply.json.as_array().unwrap();
+            assert_eq!(list.len(), 2);
+            list.iter().for_each(check);
+        }
+        // The detail.
+        for id in [hades, celeste] {
+            let reply = server.get(&format!("/api/v1/user-games/{id}")).session(&cookie).send().await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+            check(&reply.json["user_game"]);
+        }
+        // The resolve and map answers.
+        let results = server.resolve_ok(&tokens.access, json!([item(hades_local, "Hades", None)])).await;
+        check(&results[0]["user_game"]);
+        let reply = server.map(&tokens.access, Uuid::now_v7(), json!({ "user_game_id": hades, "name": "x" })).await;
+        check(&reply.json["user_game"]);
+        // Candidates too.
+        let results = server.resolve_ok(&tokens.access, json!([item(Uuid::now_v7(), "Hades II", None)])).await;
+        assert_eq!(results[0]["status"], "needs_decision");
+        results[0]["candidates"].as_array().unwrap().iter().for_each(check);
+    }
+}

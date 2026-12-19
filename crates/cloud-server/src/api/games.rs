@@ -7,6 +7,7 @@
 //! - `rejected validation.invalid_body`: a name that is not 1 to 200 characters after trim or holds a control or
 //!   format character, or a `local_game_id` that an earlier item of the same request has (the first one wins).
 //! - `rejected games.offset_out_of_range`: an imported offset over 360 000 000 s. Nothing is mapped.
+//! - `rejected validation.out_of_range`: a `retention` with a value out of range. Nothing is mapped.
 //! - `rejected games.sgdb_unknown`: an SGDB ID of 0 or over `MAX_SGDB_ID`, or one that SGDB does not know.
 //! - `mapped`: this device maps the game already, and the item has no SGDB ID or one of the same catalog game (after
 //!   merges). Otherwise, with an SGDB ID: the catalog game and the user's user game are found or made, and the mapping
@@ -22,11 +23,17 @@
 //! stops at that item and answers `429 rate_limited` with `Retry-After`: the earlier items stay done, and resolve is
 //! idempotent, so the desktop's retry goes on from there. `:map` answers the same `429`.
 //!
+//! **Retention** ([ADR 0062]): the optional `retention` of an item or a `:map` body is checked always, but used only
+//! when the call creates the user game. An existing user game keeps its policies; without `retention`, a new one gets
+//! the defaults.
+//!
 //! **Map** with `unidentified` is idempotent: when this device already maps the local game to an unidentified user
 //! game, that mapping is kept and returned. Map errors are request errors: another user's or a deleted user game is `404`; an unknown SGDB ID is
-//! `422 games.sgdb_unknown`; an offset out of range `422 games.offset_out_of_range`; a bad name `422 validation.failed`.
+//! `422 games.sgdb_unknown`; an offset out of range `422 games.offset_out_of_range`; a bad name, or a `retention` value out of range (the field is
+//! `retention.auto.keep_last` and so on), `422 validation.failed`.
 //!
 //! [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
+//! [ADR 0062]: ../../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
 use std::{collections::HashSet, time::Duration};
 
@@ -62,6 +69,16 @@ pub async fn list(
     Ok(Json(
         games::list_user_games(&mut conn, caller.user().id).await?,
     ))
+}
+
+/// The field name of a [`protocol::GameRetention::check`] error in a `:map` body.
+fn retention_field(field: &str) -> &'static str {
+    match field {
+        "auto.keep_last" => "retention.auto.keep_last",
+        "auto.keep_days" => "retention.auto.keep_days",
+        "manual.keep_last" => "retention.manual.keep_last",
+        _ => "retention.manual.keep_days",
+    }
 }
 
 fn offset_in_range(offset: Option<ImportedOffset>) -> bool {
@@ -104,6 +121,12 @@ impl Resolver<'_> {
         };
         if !offset_in_range(item.imported) {
             return Ok(rejected(codes::GAMES_OFFSET_OUT_OF_RANGE));
+        }
+        if item
+            .retention
+            .is_some_and(|retention| retention.check().is_err())
+        {
+            return Ok(rejected(codes::VALIDATION_OUT_OF_RANGE));
         }
         let (user_id, device_id) = (self.device.user.id, self.device.device_id);
 
@@ -159,7 +182,8 @@ impl Resolver<'_> {
             CatalogGame::Unknown => return Ok(rejected(codes::GAMES_SGDB_UNKNOWN)),
         };
         let mut tx = self.state.db().begin().await?;
-        let user_game = games::user_game_for(&mut tx, user_id, game, &name).await?;
+        let user_game =
+            games::user_game_for(&mut tx, user_id, game, &name, item.retention.as_ref()).await?;
         games::apply_mapping(
             &mut tx,
             user_id,
@@ -229,7 +253,14 @@ pub async fn map(
     if !offset_in_range(body.imported) {
         return Err(ApiError::GamesOffsetOutOfRange);
     }
+    if let Some(Err(field)) = body.retention.map(|retention| retention.check()) {
+        return Err(ApiError::field(
+            retention_field(field),
+            FieldError::OutOfRange,
+        ));
+    }
     let user_id = device.user.id;
+    let retention = body.retention.as_ref();
 
     let catalog = match body.target {
         MapTarget::SgdbId(sgdb_id) => {
@@ -264,14 +295,14 @@ pub async fn map(
             found.ok_or(ApiError::NotFound)?
         }
         (MapTarget::SgdbId(_), Some(game)) => {
-            games::user_game_for(&mut tx, user_id, game, &name).await?
+            games::user_game_for(&mut tx, user_id, game, &name, retention).await?
         }
         (MapTarget::Unidentified, _) | (MapTarget::SgdbId(_), None) => {
             // Idempotent: a game that this device already maps to an unidentified user game keeps it, so a blind
             // retry leaves no orphan user game.
             match games::current_mapping(&mut tx, device.device_id, local_game_id).await? {
                 Some((user_game, None)) => user_game,
-                _ => games::create_unidentified(&mut tx, user_id, &name).await?,
+                _ => games::create_unidentified(&mut tx, user_id, &name, retention).await?,
             }
         }
     };

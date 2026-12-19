@@ -8,6 +8,7 @@ mod games;
 mod hardening;
 mod login_limits;
 mod pairing;
+mod quota;
 mod register;
 mod reset_password;
 mod server_info;
@@ -190,6 +191,7 @@ impl Server {
                 display_name: None,
                 must_change_password,
                 role_id,
+                storage_quota_bytes: Some(self.state.config().default_quota_bytes),
             },
         )
         .await
@@ -712,6 +714,7 @@ db_test! {
                 display_name: None,
                 must_change_password: false,
                 role_id: USER_ROLE_ID,
+                storage_quota_bytes: None,
             },
         )
         .await

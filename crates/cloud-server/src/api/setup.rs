@@ -68,6 +68,7 @@ pub async fn setup(
             email: &email,
             username: &username,
             password_hash: &password_hash,
+            storage_quota_bytes: state.config().default_quota_bytes,
             ip: context.client_ip,
             user_agent: user_agent.as_deref(),
         },

@@ -160,9 +160,12 @@ jobs:
           set -euo pipefail
           base=http://127.0.0.1:8080
           log="$RUNNER_TEMP/cloud-server.log"
+          data="$RUNNER_TEMP/data"
+          mkdir -p "$data"
 
           GTT_BIND=127.0.0.1:8080 \
             GTT_DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test \
+            GTT_DATA_DIR="$data" \
             ./target/release/cloud-server >"$log" 2>&1 &
           pid=$!
 

@@ -279,6 +279,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "chacha20poly1305",
  "getrandom 0.4.4",
  "governor",
@@ -291,6 +292,7 @@ dependencies = [
  "jiff",
  "protocol",
  "rust-embed",
+ "rustix",
  "serde",
  "serde_json",
  "sgdb",
@@ -1423,8 +1425,8 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.0"
-source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.1.0#5ed50e2dff835de1a93f29f4735c6aa584d5141b"
+version = "0.2.0"
+source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.2.0#08031b5fd0d5ae99b01ce49f50c474b342bca6ae"
 dependencies = [
  "serde",
  "specta",
@@ -1874,8 +1876,8 @@ dependencies = [
 
 [[package]]
 name = "sgdb"
-version = "0.1.0"
-source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.1.0#5ed50e2dff835de1a93f29f4735c6aa584d5141b"
+version = "0.2.0"
+source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.2.0#08031b5fd0d5ae99b01ce49f50c474b342bca6ae"
 dependencies = [
  "reqwest",
  "serde",

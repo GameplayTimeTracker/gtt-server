@@ -13,7 +13,7 @@ use std::{env, ffi::OsString, num::NonZeroUsize, process::ExitCode, sync::Arc, t
 
 use anyhow::Context;
 use cloud_server::{
-    AppState, Config, Embedded, Hasher, app,
+    AppState, Config, Embedded, Hasher, LocalBlobStore, app,
     config::{self, bind_from_env},
     db, healthcheck, reset_password, server, warn_about_config,
 };
@@ -148,6 +148,10 @@ async fn serve() -> anyhow::Result<()> {
 
     warn_about_config(&config);
 
+    // The data volume, before the database: a wrong mount stops the server at once (ADR 0061).
+    let blobs = LocalBlobStore::open(&config.data_dir).await?;
+    tracing::info!(path = %config.data_dir.display(), "the data volume is ready");
+
     // Makes the dummy hash, which takes one hash's time.
     let hasher = Arc::new(Hasher::new(config.hash_concurrency)?);
 
@@ -166,7 +170,7 @@ async fn serve() -> anyhow::Result<()> {
         .map(|key| cloud_server::sgdb_proxy::client(key.expose()))
         .transpose()
         .context("cannot build the SteamGridDB client")?;
-    let mut state = AppState::new(pool.clone(), config, hasher, Embedded);
+    let mut state = AppState::new(pool.clone(), config, hasher, Embedded, Arc::new(blobs));
     if let Some(client) = sgdb_client {
         // ADR 0046: search and game lookup for users without a key of their own.
         tracing::info!("the SteamGridDB proxy is on");

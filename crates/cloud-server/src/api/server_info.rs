@@ -23,5 +23,7 @@ pub async fn get(
         sgdb_proxy: state.sgdb().is_some(),
         setup_required,
         api_version: API_VERSION,
+        // S1: the save routes exist (ADR 0059).
+        save_storage: true,
     }))
 }

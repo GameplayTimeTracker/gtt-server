@@ -97,6 +97,7 @@ pub async fn register(
             display_name: None,
             must_change_password: false,
             role_id: invite.map_or(USER_ROLE_ID, |invite| invite.role_id),
+            storage_quota_bytes: Some(state.config().default_quota_bytes),
         },
     )
     .await?;

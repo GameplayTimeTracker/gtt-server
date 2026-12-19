@@ -28,7 +28,10 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use protocol::{ImportedOffset, MAX_SGDB_ID, RESOLVE_MAX_CANDIDATES, SgdbGame, UserGame, WireTime};
+use protocol::{
+    GameRetention, ImportedOffset, MAX_SGDB_ID, RESOLVE_MAX_CANDIDATES, SgdbGame, UserGame,
+    WireTime,
+};
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
@@ -47,18 +50,38 @@ pub const VERIFY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// How deep a chain of merged catalog rows is followed.
 const MAX_MERGE_DEPTH: i32 = 16;
 
-/// The columns that [`user_game_from_row`] reads, for `user_games ug LEFT JOIN games g`.
+/// The columns that [`user_game_from_row`] reads, from [`user_game_from!`].
 macro_rules! user_game_columns {
     () => {
         "ug.id, ug.display_name, ug.game_id, ug.created_at, (g.verified_at IS NOT NULL) AS verified,
          (SELECT e.external_id FROM game_external_ids e
-          WHERE e.game_id = ug.game_id AND e.provider = 'sgdb' ORDER BY e.id LIMIT 1) AS sgdb_id"
+          WHERE e.game_id = ug.game_id AND e.provider = 'sgdb' ORDER BY e.id LIMIT 1) AS sgdb_id,
+         snap.snapshot_count, snap.latest_snapshot_at"
     };
+}
+
+/// The `FROM` clause for [`user_game_columns!`]: the user game, its catalog game, and the count and newest client
+/// time of its live snapshots. The lateral aggregate always yields one row (a count of 0 without snapshots) and reads
+/// only the snapshots of each user game, through `save_snapshots_user_game_id_client_created_at_idx`.
+macro_rules! user_game_from {
+    () => {
+        " FROM user_games ug LEFT JOIN games g ON g.id = ug.game_id
+         CROSS JOIN LATERAL (
+             SELECT count(*) AS snapshot_count, max(s.client_created_at) AS latest_snapshot_at
+             FROM save_snapshots s WHERE s.user_game_id = ug.id AND s.deleted_at IS NULL
+         ) snap"
+    };
+}
+
+fn wire_time(time: OffsetDateTime) -> Result<WireTime, ApiError> {
+    WireTime::try_from(time).map_err(|error| ApiError::internal(anyhow::anyhow!("{error}")))
 }
 
 fn user_game_from_row(row: &PgRow) -> Result<UserGame, ApiError> {
     let created_at: OffsetDateTime = row.try_get("created_at")?;
     let sgdb_id: Option<String> = row.try_get("sgdb_id")?;
+    let snapshot_count: i64 = row.try_get("snapshot_count")?;
+    let latest_snapshot_at: Option<OffsetDateTime> = row.try_get("latest_snapshot_at")?;
     Ok(UserGame {
         id: row.try_get("id")?,
         display_name: row.try_get("display_name")?,
@@ -66,8 +89,9 @@ fn user_game_from_row(row: &PgRow) -> Result<UserGame, ApiError> {
         // The column's CHECK allows only decimal IDs.
         sgdb_id: sgdb_id.and_then(|id| id.parse().ok()),
         verified: row.try_get("verified")?,
-        created_at: WireTime::try_from(created_at)
-            .map_err(|error| ApiError::internal(anyhow::anyhow!("{error}")))?,
+        created_at: wire_time(created_at)?,
+        snapshot_count: u32::try_from(snapshot_count).unwrap_or(u32::MAX),
+        latest_snapshot_at: latest_snapshot_at.map(wire_time).transpose()?,
     })
 }
 
@@ -79,8 +103,8 @@ pub async fn list_user_games(
     let rows = sqlx::query(concat!(
         "SELECT ",
         user_game_columns!(),
-        " FROM user_games ug LEFT JOIN games g ON g.id = ug.game_id
-         WHERE ug.user_id = $1 AND ug.deleted_at IS NULL
+        user_game_from!(),
+        " WHERE ug.user_id = $1 AND ug.deleted_at IS NULL
          ORDER BY lower(ug.display_name), ug.id"
     ))
     .bind(user_id)
@@ -98,8 +122,8 @@ pub async fn load_user_game(
     let row = sqlx::query(concat!(
         "SELECT ",
         user_game_columns!(),
-        " FROM user_games ug LEFT JOIN games g ON g.id = ug.game_id
-         WHERE ug.id = $1 AND ug.user_id = $2 AND ug.deleted_at IS NULL"
+        user_game_from!(),
+        " WHERE ug.id = $1 AND ug.user_id = $2 AND ug.deleted_at IS NULL"
     ))
     .bind(id)
     .bind(user_id)
@@ -278,24 +302,57 @@ async fn mark_verified(pool: &PgPool, game_id: Uuid, game: &SgdbGame) -> Result<
     Ok(())
 }
 
-/// The user's live user game of a catalog game, created with `name` when there is none.
+/// The retention columns of `user_games`, in the order of [`bind_retention`]. A macro, so `concat!` can build static
+/// SQL with it.
+macro_rules! retention_columns {
+    () => {
+        "auto_keep_last, auto_keep_days, auto_keep_rule, manual_keep_last, manual_keep_days, manual_keep_rule"
+    };
+}
+
+/// Binds the six [`retention_columns!`] values. The caller checked the ranges ([`GameRetention::check`]).
+fn bind_retention<'q>(
+    query: sqlx::query::QueryScalar<'q, sqlx::Postgres, Uuid, sqlx::postgres::PgArguments>,
+    retention: &GameRetention,
+) -> sqlx::query::QueryScalar<'q, sqlx::Postgres, Uuid, sqlx::postgres::PgArguments> {
+    // `integer` columns; a checked value is at most 3 650.
+    let column = |value: Option<u32>| value.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+    query
+        .bind(column(retention.auto.keep_last))
+        .bind(column(retention.auto.keep_days))
+        .bind(retention.auto.rule.as_str())
+        .bind(column(retention.manual.keep_last))
+        .bind(column(retention.manual.keep_days))
+        .bind(retention.manual.rule.as_str())
+}
+
+/// The user's live user game of a catalog game, created with `name` when there is none. A new user game gets
+/// `retention` (the desktop's policies), or [`GameRetention::default`], which is also the columns' default; an
+/// existing one keeps its own ([ADR 0062]). The caller checked `retention`.
+///
+/// [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 pub async fn user_game_for(
     conn: &mut PgConnection,
     user_id: Uuid,
     game_id: Uuid,
     name: &str,
+    retention: Option<&GameRetention>,
 ) -> Result<Uuid, sqlx::Error> {
-    let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO user_games (id, user_id, game_id, display_name, created_at) VALUES ($1, $2, $3, $4, now())
+    const SQL: &str = concat!(
+        "INSERT INTO user_games (id, user_id, game_id, display_name, created_at, ",
+        retention_columns!(),
+        ") VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10)
          ON CONFLICT (user_id, game_id) WHERE game_id IS NOT NULL AND deleted_at IS NULL DO NOTHING
-         RETURNING id",
-    )
-    .bind(Uuid::now_v7())
-    .bind(user_id)
-    .bind(game_id)
-    .bind(name)
-    .fetch_optional(&mut *conn)
-    .await?;
+         RETURNING id"
+    );
+    let query = sqlx::query_scalar(SQL)
+        .bind(Uuid::now_v7())
+        .bind(user_id)
+        .bind(game_id)
+        .bind(name);
+    let inserted: Option<Uuid> = bind_retention(query, &retention.copied().unwrap_or_default())
+        .fetch_optional(&mut *conn)
+        .await?;
     if let Some(id) = inserted {
         return Ok(id);
     }
@@ -308,22 +365,26 @@ pub async fn user_game_for(
     .await
 }
 
-/// A new unidentified user game.
+/// A new unidentified user game, with `retention` or the default policies (as [`user_game_for`]).
 pub async fn create_unidentified(
     conn: &mut PgConnection,
     user_id: Uuid,
     name: &str,
+    retention: Option<&GameRetention>,
 ) -> Result<Uuid, sqlx::Error> {
-    let id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO user_games (id, user_id, display_name, created_at) VALUES ($1, $2, $3, now())",
-    )
-    .bind(id)
-    .bind(user_id)
-    .bind(name)
-    .execute(&mut *conn)
-    .await?;
-    Ok(id)
+    const SQL: &str = concat!(
+        "INSERT INTO user_games (id, user_id, display_name, created_at, ",
+        retention_columns!(),
+        ") VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8, $9)
+         RETURNING id"
+    );
+    let query = sqlx::query_scalar(SQL)
+        .bind(Uuid::now_v7())
+        .bind(user_id)
+        .bind(name);
+    bind_retention(query, &retention.copied().unwrap_or_default())
+        .fetch_one(&mut *conn)
+        .await
 }
 
 /// This device's mapping of a local game, if it points at a live user game: the user game and its catalog game
@@ -587,6 +648,8 @@ mod tests {
             sgdb_id: None,
             verified: false,
             created_at: WireTime::UNIX_EPOCH,
+            snapshot_count: 0,
+            latest_snapshot_at: None,
         }
     }
 

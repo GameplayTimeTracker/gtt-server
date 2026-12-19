@@ -13,8 +13,8 @@ publish = false
 # The wire types and the SteamGridDB client, shared with the desktop (ADR 0054): gtt-common, pinned by tag.
 # To work on them next to this repository, put a `[patch."https://github.com/GameplayTimeTracker/gtt-common"]` table
 # with `path` dependencies in a local, uncommitted `.cargo/config.toml`.
-protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.1.0" }
-sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.1.0" }
+protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.2.0" }
+sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.2.0" }
 
 # The TypeScript bindings of the web UI (crates/cloud-server/src/bindings.rs). The serde-aware export format of
 # specta; keep the versions in step with specta below and with the desktop.
@@ -56,6 +56,11 @@ unicode-normalization = "0.1.26"
 unicode-properties = { version = "0.1.5", default-features = false, features = [
   "general-category",
 ] }
+# The upload chunks that the blob store writes (crate::storage). Already in the tree through axum.
+bytes = "1.12.2"
+# The free and total space of the data volume (`statvfs`) for the blob store and the disk-full check (ADR 0061),
+# without unsafe code. The `fs` feature only. Already in the lock file through tempfile (a dev-dependency).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 # `timestamptz` values, written as RFC 3339 in the API.
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
 
