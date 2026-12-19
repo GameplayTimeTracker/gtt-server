@@ -2,11 +2,12 @@
 // One user in the admin list, with the actions on that user: set the role, disable or enable, reset the password.
 // The server decides each one; its error shows in the row, in plain words.
 import { nextTick, ref, watch } from 'vue'
-import type { AdminUser } from '../api/bindings'
+import type { AdminUser, UserStorage } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { resetPassword, setRoles, updateUser } from '../api/endpoints'
 import { formatDateTime } from '../format'
 import { describeError } from '../messages'
+import QuotaEditor from './QuotaEditor.vue'
 import ResetPasswordForm from './ResetPasswordForm.vue'
 
 const props = defineProps<{
@@ -15,8 +16,13 @@ const props = defineProps<{
   roleNames: readonly string[]
   /** The row of the logged-in admin, who cannot disable their own account. */
   self: boolean
+  /** The user's storage row, for admins with `storage.view`; without it there is no quota editor. */
+  storage?: UserStorage | null
 }>()
-const emit = defineEmits<{ updated: [user: AdminUser, message: string] }>()
+const emit = defineEmits<{
+  updated: [user: AdminUser, message: string]
+  quotaSaved: [storage: UserStorage]
+}>()
 
 const NO_ROLE = ''
 const currentRole = (): string => (props.user.roles.length === 1 ? props.user.roles[0]! : NO_ROLE)
@@ -136,6 +142,7 @@ async function submitReset(password: string): Promise<void> {
       </button>
     </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <QuotaEditor v-if="storage" :storage="storage" @saved="emit('quotaSaved', $event)" />
     <ResetPasswordForm
       v-if="resetting"
       :username="user.username"

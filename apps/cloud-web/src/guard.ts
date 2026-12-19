@@ -8,8 +8,8 @@ import { loadServerInfo, serverInfoState } from './stores/serverInfo'
 import { ensureSession, hasPermission, sessionState } from './stores/session'
 
 type Name = keyof typeof routes
-/** A redirect goes to a page without params; the game page needs an ID. */
-export type Decision = true | { name: Exclude<Name, 'game'> }
+/** A redirect goes to a page without params; the game pages need an ID. */
+export type Decision = true | { name: Exclude<Name, 'game' | 'save'> }
 
 export interface GuardState {
   info: ServerInfo | null
@@ -32,12 +32,16 @@ const PUBLIC: ReadonlySet<Name> = new Set([
 const ADMIN_PERMISSION: Partial<Record<Name, string>> = {
   adminUsers: 'users.manage',
   adminInvites: 'users.manage',
+  adminStorage: 'storage.view',
   adminSettings: 'server.settings',
 }
 
 /** The first admin page the user may open, or `null` when they have no admin page. */
-export function adminHome(user: User | null): 'adminUsers' | 'adminSettings' | null {
+export function adminHome(
+  user: User | null,
+): 'adminUsers' | 'adminStorage' | 'adminSettings' | null {
   if (hasPermission(user, 'users.manage')) return 'adminUsers'
+  if (hasPermission(user, 'storage.view')) return 'adminStorage'
   if (hasPermission(user, 'server.settings')) return 'adminSettings'
   return null
 }

@@ -36,7 +36,13 @@ onMounted(async () => {
   <NotFoundPage v-if="missing" />
   <section v-else class="page">
     <PageHeading>{{ detail?.user_game.display_name ?? 'Game' }}</PageHeading>
-    <p><RouterLink to="games">All games</RouterLink></p>
+    <p>
+      <RouterLink to="games">All games</RouterLink>
+      <template v-if="detail">
+        ·
+        <RouterLink to="save" :params="{ userGameId: gameId }">Saves of this game</RouterLink>
+      </template>
+    </p>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="detail === null" class="muted">Loading…</p>
     <template v-else>

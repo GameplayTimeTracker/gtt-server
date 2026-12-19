@@ -102,6 +102,7 @@ describe('adminHome', () => {
   it('points to the first admin page the user may open', () => {
     expect(adminHome(admin())).toBe('adminUsers')
     expect(adminHome(settingsOnly.user)).toBe('adminSettings')
+    expect(adminHome(user({ permissions: ['storage.view'] }))).toBe('adminStorage')
     expect(adminHome(user())).toBeNull()
     expect(adminHome(null)).toBeNull()
   })

@@ -45,3 +45,29 @@ export function localDay(date: Date): string {
 
 /** The browser's IANA time zone. */
 export const browserTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+const UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const
+
+/** A size in bytes with binary units: `0 B`, `512 B`, `1.5 KiB`, `12 MiB`, `4.2 GiB`. One decimal below 10. */
+export function formatBytes(bytes: number): string {
+  const size = Number.isFinite(bytes) ? Math.max(0, bytes) : 0
+  if (size < 1024) return `${Math.floor(size)} B`
+  let value = size / 1024
+  let unit = 0
+  while (value >= 1024 && unit < UNITS.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  const text = value < 10 ? String(Math.round(value * 10) / 10) : String(Math.round(value))
+  return `${text} ${UNITS[unit]}`
+}
+
+const TRIGGERS: Record<string, string> = {
+  auto: 'Automatic',
+  manual: 'Manual',
+  pre_restore: 'Before a restore',
+  cloud_restore: 'Before a restore from the cloud',
+}
+
+/** What made a snapshot, for people. A trigger from a newer server shows as it is. */
+export const triggerLabel = (trigger: string): string => TRIGGERS[trigger] ?? trigger

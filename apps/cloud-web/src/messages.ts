@@ -26,6 +26,19 @@ const FIELD_MESSAGES: Record<FieldError, string> = {
 
 /** A field that needs its own words for a code. */
 const FIELD_OVERRIDES: Record<string, Partial<Record<FieldError, string>>> = {
+  'auto.keep_last': {
+    'validation.out_of_range': 'Use a number from 1 to 1000, or leave it empty.',
+  },
+  'manual.keep_last': {
+    'validation.out_of_range': 'Use a number from 1 to 1000, or leave it empty.',
+  },
+  'auto.keep_days': {
+    'validation.out_of_range': 'Use a number from 1 to 3650, or leave it empty.',
+  },
+  'manual.keep_days': {
+    'validation.out_of_range': 'Use a number from 1 to 3650, or leave it empty.',
+  },
+  quota_bytes: { 'validation.out_of_range': 'The quota is out of range.' },
   expires_in_hours: { 'validation.out_of_range': 'The lifetime must be 1 hour to 30 days.' },
   token: { 'validation.required': 'The link has no token. Open the whole link again.' },
   invite_token: {
@@ -88,6 +101,15 @@ export function describeError(error: ApiError): string {
       return 'You cannot disable your own account.'
     case 'devices.revoked':
       return 'This device was revoked. It cannot be changed any more.'
+    case 'snapshots.not_in_trash':
+      return 'This snapshot is not in the trash any more. Reload the page.'
+    case 'storage.quota_exceeded':
+      return 'The storage quota is used up.'
+    case 'storage.disk_full':
+      return 'The server has no free disk space left.'
+    case 'snapshots.missing_blobs':
+    case 'snapshots.invalid_manifest':
+      return 'The server could not use this snapshot.'
     case 'internal':
       return 'The server had an error. Try again later.'
     case 'unknown':

@@ -8,7 +8,9 @@ import type {
   Totals,
   User,
   UserGame,
+  UserStorage,
 } from '../api/bindings'
+import type { Snapshot, TrashedSnapshot } from '../api/bindings'
 
 export const serverInfo = (over: Partial<ServerInfo> = {}): ServerInfo => ({
   version: '3.0.0',
@@ -125,5 +127,41 @@ export const device = (over: Partial<Device> = {}): Device => ({
   last_seen: '2026-12-10T20:00:00Z',
   revoked_at: null,
   created_at: '2026-12-02T10:00:00Z',
+  ...over,
+})
+
+export const SNAP_1 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+
+export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
+  id: SNAP_1,
+  user_game_id: GAME_A,
+  device_id: DEVICE_1,
+  device_name: 'Desk PC',
+  trigger: 'auto',
+  file_count: 2,
+  total_size: 3 * 1024 * 1024,
+  created_at: '2026-12-10T20:00:00Z',
+  uploaded_at: '2026-12-10T20:00:05Z',
+  deleted_at: null,
+  kept: false,
+  ...over,
+})
+
+export const trashed = (over: Partial<Snapshot> = {}, game = 'Hollow Knight'): TrashedSnapshot => ({
+  snapshot: snapshot({ deleted_at: '2026-12-11T10:00:00Z', ...over }),
+  game_display_name: game,
+  purge_at: '2027-01-10T10:00:00Z',
+})
+
+export const userStorage = (over: Partial<UserStorage> = {}): UserStorage => ({
+  user_id: '33333333-3333-4333-8333-333333333333',
+  username: 'bob',
+  display_name: null,
+  is_active: true,
+  quota_bytes: 5 * 1024 ** 3,
+  used_bytes: 1024 ** 3,
+  reserved_bytes: 0,
+  snapshot_count: 4,
+  trashed_snapshot_count: 1,
   ...over,
 })

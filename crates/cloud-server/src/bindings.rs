@@ -14,9 +14,12 @@ use specta_typescript::Typescript;
 
 use protocol::{
     AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
-    DailyStatsQuery, Device, DevicePatch, GameSeconds, GameTotals, GameTotalsQuery, Platform,
-    RegistrationMode, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
-    SessionSource, SourceSeconds, StorageUsage, Totals, UserGame, UserGameDetail, Visibility,
+    DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameTotals, GameTotalsQuery,
+    Platform, RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
+    RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
+    SessionSource, Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile,
+    SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList, TrashedSnapshot, UserGame,
+    UserGameDetail, Visibility,
 };
 
 use crate::{
@@ -92,6 +95,19 @@ fn types() -> Types {
         .register::<UserStorage>()
         .register::<AdminStorage>()
         .register::<SetQuotaRequest>()
+        // S1 ([ADR 0062], [ADR 0065]): snapshots, the trash and retention.
+        .register::<SnapshotTrigger>()
+        .register::<Snapshot>()
+        .register::<SnapshotManifestFile>()
+        .register::<SnapshotManifest>()
+        .register::<SnapshotListPage>()
+        .register::<TrashedSnapshot>()
+        .register::<TrashList>()
+        .register::<RetentionRule>()
+        .register::<RetentionPolicy>()
+        .register::<GameRetention>()
+        .register::<RetentionUpdateRequest>()
+        .register::<RetentionUpdateResponse>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

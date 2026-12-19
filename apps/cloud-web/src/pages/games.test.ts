@@ -91,7 +91,7 @@ describe('the games page', () => {
     await mountApp('/')
     expect(where()).toBe('/games')
     const nav = [...document.querySelectorAll('nav[aria-label="Main"] a')].map((a) => a.textContent)
-    expect(nav).toEqual(['Games', 'Sessions', 'Stats', 'Devices', 'Profile'])
+    expect(nav).toEqual(['Games', 'Saves', 'Sessions', 'Stats', 'Devices', 'Profile'])
     void DEVICE_1
     void sessionItem
   })

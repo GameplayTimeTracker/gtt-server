@@ -198,6 +198,14 @@ export type FieldError =
  */
 "validation.sha256_invalid";
 
+/**  The two retention policies of a game. */
+export type GameRetention = {
+	/**  Covers `auto` snapshots. */
+	auto: RetentionPolicy,
+	/**  Covers `manual`, `pre_restore` and `cloud_restore` snapshots. */
+	manual: RetentionPolicy,
+};
+
 /**  The seconds of one user game on one day. */
 export type GameSeconds = {
 	user_game_id: string,
@@ -325,6 +333,49 @@ export type RegistrationSettings = {
 	mode: RegistrationMode,
 };
 
+/**
+ *  One retention policy ([desktop.md § Retention]): "keep the newest N snapshots and/or the snapshots newer than X
+ *  days". `null` is no such limit; with neither limit, the policy expires nothing.
+ * 
+ *  It refuses unknown fields: it is sent in requests (`games:resolve`, `:map`, the retention update), and only the
+ *  web UI reads it in answers.
+ * 
+ *  [desktop.md § Retention]: ../../../docs/architecture/desktop.md#retention
+ */
+export type RetentionPolicy = {
+	/**  [`RETENTION_KEEP_LAST_MIN`] to [`RETENTION_KEEP_LAST_MAX`]. */
+	keep_last?: number | null,
+	/**  [`RETENTION_KEEP_DAYS_MIN`] to [`RETENTION_KEEP_DAYS_MAX`]. */
+	keep_days?: number | null,
+	rule: RetentionRule,
+};
+
+/**  How a policy joins its two limits. With one limit or none, the rule has no effect. */
+export type RetentionRule = 
+/**  Kept when among the newest N **and** newer than X days. */
+"and" | 
+/**  Kept when among the newest N **or** newer than X days. */
+"or";
+
+/**  `PUT /api/v1/user-games/{id}/retention` (cookie). `GET` on the same path answers a [`GameRetention`]. */
+export type RetentionUpdateRequest = {
+	auto: RetentionPolicy,
+	manual: RetentionPolicy,
+	/**  Saves nothing; the answer's `trashed` is how many snapshots the new policies would move to the trash. */
+	dry_run?: boolean,
+};
+
+/**  The answer of the retention update. */
+export type RetentionUpdateResponse = {
+	/**  The saved policies; for a dry run, the policies of the request. */
+	retention: GameRetention,
+	/**
+	 *  The snapshots moved to the trash by the retention run after the save; for a dry run, the number it would
+	 *  move.
+	 */
+	trashed: number,
+};
+
 /**  A role and its permissions: `GET /api/v1/admin/roles`. */
 export type RoleInfo = {
 	name: string,
@@ -430,6 +481,66 @@ export type SetupRequest = {
 	password: string,
 };
 
+/**  One snapshot, without its files: in lists, the trash, and the commit and undelete answers. */
+export type Snapshot = {
+	id: string,
+	user_game_id: string,
+	/**  The device that committed it; `null` once the device row is gone. */
+	device_id?: string | null,
+	/**  The device's name; `null` once the device row is gone. */
+	device_name?: string | null,
+	trigger: SnapshotTrigger,
+	file_count: number,
+	/**  The sum of the file sizes, in bytes. */
+	total_size: number,
+	/**  The client's time of the snapshot (`client_created_at`). */
+	created_at: string,
+	/**  When the server stored it. */
+	uploaded_at: string,
+	/**  When it moved to the trash; `null` for a live snapshot. */
+	deleted_at?: string | null,
+	/**
+	 *  Brought back from the trash: retention never expires it ([ADR 0062] § The trash).
+	 * 
+	 *  [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+	 */
+	kept: boolean,
+};
+
+/**  The answer of `GET /api/v1/user-games/{id}/snapshots`: keyset paging, as for sessions. */
+export type SnapshotListPage = {
+	snapshots: Snapshot[],
+	/**  The `before` of the next (older) page; `null` on the last page. */
+	next_before?: string | null,
+};
+
+/**  `GET /api/v1/snapshots/{id}`: the snapshot and its files. */
+export type SnapshotManifest = {
+	snapshot: Snapshot,
+	files: SnapshotManifestFile[],
+};
+
+/**  One file of a [`SnapshotManifest`]. */
+export type SnapshotManifestFile = {
+	path: string,
+	sha256: string,
+	size: number,
+	mtime: string,
+	/**  For `GET /api/v1/blobs/{id}`. */
+	blob_id: string,
+};
+
+/**  What made a snapshot. */
+export type SnapshotTrigger = 
+/**  After a play session. */
+"auto" | 
+/**  The user asked for it. */
+"manual" | 
+/**  Before a local restore. */
+"pre_restore" | 
+/**  Before a restore from the cloud. */
+"cloud_restore";
+
 /**  Seconds by source, after the overlap rule. `offset` is the imported v2 playtime, which has no date. */
 export type SourceSeconds = {
 	tracked: number,
@@ -457,6 +568,20 @@ export type Totals = {
 	session_count: number,
 	/**  The latest `ended_at`; `null` without sessions. */
 	last_played?: string | null,
+};
+
+/**  `GET /api/v1/snapshots/trash` (cookie): every snapshot in the user's trash. */
+export type TrashList = {
+	snapshots: TrashedSnapshot[],
+};
+
+/**  One snapshot in the trash. */
+export type TrashedSnapshot = {
+	snapshot: Snapshot,
+	/**  The display name of the snapshot's user game. */
+	game_display_name: string,
+	/**  When the purge job deletes it for good: `deleted_at` plus `GTT_TRASH_RETENTION_DAYS`. */
+	purge_at: string,
 };
 
 /**  `PATCH /api/v1/me`. `null`, a missing field or a blank string clears the display name. */

@@ -1,5 +1,6 @@
 // One function per API call the UI makes, typed with the generated bindings.
 import type {
+  AdminStorage,
   AdminUser,
   AuthorizeRequest,
   AuthorizeResponse,
@@ -19,13 +20,25 @@ import type {
   ServerInfo,
   SessionInfo,
   SessionListPage,
+  SetQuotaRequest,
   SetRolesRequest,
   SetupRequest,
+  StorageUsage,
   UpdateMeRequest,
   UpdateUserRequest,
   User,
   UserGame,
   UserGameDetail,
+  UserStorage,
+} from './bindings'
+import type {
+  GameRetention,
+  RetentionUpdateRequest,
+  RetentionUpdateResponse,
+  Snapshot,
+  SnapshotListPage,
+  SnapshotManifest,
+  TrashList,
 } from './bindings'
 import { createApiClient } from './client'
 
@@ -101,3 +114,35 @@ export const updateDevice = (
   body: { name?: string; can_upload?: boolean; can_download?: boolean },
 ) => api.patch<Device>(`${API}/devices/${id(deviceId)}`, body)
 export const revokeDevice = (deviceId: string) => api.delete(`${API}/devices/${id(deviceId)}`)
+
+export const getMyStorage = () => api.get<StorageUsage>(`${API}/me/storage`)
+
+/** One page of a game's live snapshots, newest first. `before` is the `next_before` of the page before. */
+export function listSnapshotPage(
+  userGameId: string,
+  before: string | null = null,
+): Promise<SnapshotListPage> {
+  const query = before ? `?${new URLSearchParams({ before })}` : ''
+  return api.get<SnapshotListPage>(`${API}/user-games/${id(userGameId)}/snapshots${query}`)
+}
+export const getSnapshot = (snapshotId: string) =>
+  api.get<SnapshotManifest>(`${API}/snapshots/${id(snapshotId)}`)
+export const deleteSnapshot = (snapshotId: string) =>
+  api.delete(`${API}/snapshots/${id(snapshotId)}`)
+/** The link of the zip. A plain `<a download>` points here; the browser saves the stream (ADR 0065). */
+export const archiveUrl = (snapshotId: string) => `${API}/snapshots/${id(snapshotId)}/archive`
+
+export const getTrash = () => api.get<TrashList>(`${API}/snapshots/trash`)
+export const undeleteSnapshot = (snapshotId: string) =>
+  api.post<Snapshot>(`${API}/snapshots/${id(snapshotId)}:undelete`)
+export const purgeSnapshot = (snapshotId: string) =>
+  api.post(`${API}/snapshots/${id(snapshotId)}:purge`)
+
+export const getRetention = (gameId: string) =>
+  api.get<GameRetention>(`${API}/user-games/${id(gameId)}/retention`)
+export const putRetention = (gameId: string, body: RetentionUpdateRequest) =>
+  api.put<RetentionUpdateResponse>(`${API}/user-games/${id(gameId)}/retention`, body)
+
+export const getAdminStorage = () => api.get<AdminStorage>(`${API}/admin/storage`)
+export const setQuota = (userId: string, body: SetQuotaRequest) =>
+  api.put<UserStorage>(`${API}/admin/users/${id(userId)}/quota`, body)

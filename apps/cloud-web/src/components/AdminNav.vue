@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { hasPermission, sessionState } from '../stores/session'
 
 const canManageUsers = computed(() => hasPermission(sessionState.user, 'users.manage'))
+const canViewStorage = computed(() => hasPermission(sessionState.user, 'storage.view'))
 const canChangeSettings = computed(() => hasPermission(sessionState.user, 'server.settings'))
 </script>
 
@@ -11,6 +12,7 @@ const canChangeSettings = computed(() => hasPermission(sessionState.user, 'serve
   <nav class="admin-nav" aria-label="Admin">
     <RouterLink v-if="canManageUsers" to="adminUsers">Users</RouterLink>
     <RouterLink v-if="canManageUsers" to="adminInvites">Invites</RouterLink>
+    <RouterLink v-if="canViewStorage" to="adminStorage">Storage</RouterLink>
     <RouterLink v-if="canChangeSettings" to="adminSettings">Settings</RouterLink>
   </nav>
 </template>

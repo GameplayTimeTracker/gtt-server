@@ -2,9 +2,9 @@
 // Admin: users. List, create (with a temporary password), and the actions of each row (`UserRow`). The server
 // decides each of them, and its answers show in plain words, such as the last-admin rule (`users.last_admin`).
 import { computed, onMounted, ref } from 'vue'
-import type { AdminUser, RoleInfo } from '../../api/bindings'
+import type { AdminUser, RoleInfo, UserStorage } from '../../api/bindings'
 import { isApiError } from '../../api/client'
-import { createUser, listRoles, listUsers } from '../../api/endpoints'
+import { createUser, getAdminStorage, listRoles, listUsers } from '../../api/endpoints'
 import AdminNav from '../../components/AdminNav.vue'
 import FormField from '../../components/FormField.vue'
 import PageHeading from '../../components/PageHeading.vue'
@@ -13,11 +13,12 @@ import TextField from '../../components/TextField.vue'
 import UserRow from '../../components/UserRow.vue'
 import { useForm } from '../../composables/useForm'
 import { describeError, fieldMessage } from '../../messages'
-import { sessionState } from '../../stores/session'
+import { hasPermission, sessionState } from '../../stores/session'
 import { passwordProblem } from '../../validation'
 
 const users = ref<AdminUser[] | null>(null)
 const roles = ref<RoleInfo[]>([])
+const storage = ref<Map<string, UserStorage>>(new Map())
 const loadError = ref<string | null>(null)
 const status = ref<string | null>(null)
 
@@ -69,7 +70,26 @@ async function onCreate(): Promise<void> {
   if (created) email.value = username.value = password.value = ''
 }
 
-onMounted(load)
+// The usage comes from the storage overview, which needs `storage.view`. Without it, or when it fails, the rows
+// have no quota editor.
+async function loadStorage(): Promise<void> {
+  if (!hasPermission(sessionState.user, 'storage.view')) return
+  try {
+    const overview = await getAdminStorage()
+    storage.value = new Map(overview.users.map((row) => [row.user_id, row]))
+  } catch (thrown) {
+    if (!isApiError(thrown)) throw thrown
+  }
+}
+
+function onQuotaSaved(row: UserStorage): void {
+  storage.value = new Map(storage.value).set(row.user_id, row)
+}
+
+onMounted(() => {
+  void load()
+  void loadStorage()
+})
 </script>
 
 <template>
@@ -142,7 +162,9 @@ onMounted(load)
           :user="user"
           :role-names="roleNames"
           :self="user.id === sessionState.user?.id"
+          :storage="storage.get(user.id) ?? null"
           @updated="onUpdated"
+          @quota-saved="onQuotaSaved"
         />
       </ul>
     </section>
