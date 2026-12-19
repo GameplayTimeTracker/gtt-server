@@ -175,6 +175,12 @@ db_test! {
         let (alice, _, tokens, game) = server.alice_game().await;
         let content = data(10, 1);
         server.upload_all(&tokens.access, &content).await;
+        // Keep every auto snapshot: the default auto policy (newer than 30 days) would move these old ones to the
+        // trash after each commit.
+        sqlx::query("UPDATE user_games SET auto_keep_days = NULL")
+            .execute(server.pool())
+            .await
+            .unwrap();
         let mut ids = Vec::new();
         for day in 1..=3 {
             ids.push(
