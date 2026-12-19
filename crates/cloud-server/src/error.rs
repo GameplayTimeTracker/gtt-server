@@ -121,6 +121,8 @@ pub enum ErrorCode {
     SnapshotsInvalidManifest,
     #[serde(rename = "snapshots.not_in_trash")]
     SnapshotsNotInTrash,
+    #[serde(rename = "snapshots.busy")]
+    SnapshotsBusy,
     #[serde(rename = "admin.unlock_required")]
     AdminUnlockRequired,
     #[serde(rename = "admin.confirmation_mismatch")]
@@ -180,6 +182,7 @@ impl ErrorCode {
             Self::SnapshotsMissingBlobs => codes::SNAPSHOTS_MISSING_BLOBS,
             Self::SnapshotsInvalidManifest => codes::SNAPSHOTS_INVALID_MANIFEST,
             Self::SnapshotsNotInTrash => codes::SNAPSHOTS_NOT_IN_TRASH,
+            Self::SnapshotsBusy => codes::SNAPSHOTS_BUSY,
             Self::AdminUnlockRequired => codes::ADMIN_UNLOCK_REQUIRED,
             Self::AdminConfirmationMismatch => codes::ADMIN_CONFIRMATION_MISMATCH,
             Self::Internal => codes::INTERNAL,
@@ -396,6 +399,11 @@ pub enum ApiError {
     /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
     #[error("the snapshot is not in the trash")]
     SnapshotsNotInTrash,
+    /// No commit slot within 5 s ([ADR 0066]). `503`, `Retry-After: 1`.
+    ///
+    /// [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
+    #[error("the server is busy, try again in a second")]
+    SnapshotsBusy,
     /// An admin save route without a live unlock of the user game ([ADR 0064]). `403`.
     ///
     /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
@@ -424,9 +432,10 @@ impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound | Self::SgdbDisabled => StatusCode::NOT_FOUND,
-            Self::SgdbBusy { .. } | Self::UploadsBusy | Self::StorageDiskFull => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::SgdbBusy { .. }
+            | Self::UploadsBusy
+            | Self::SnapshotsBusy
+            | Self::StorageDiskFull => StatusCode::SERVICE_UNAVAILABLE,
             Self::SgdbUpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated
             | Self::TokenExpired
@@ -521,6 +530,7 @@ impl ApiError {
             Self::SnapshotsMissingBlobs(_) => ErrorCode::SnapshotsMissingBlobs,
             Self::SnapshotsInvalidManifest(_) => ErrorCode::SnapshotsInvalidManifest,
             Self::SnapshotsNotInTrash => ErrorCode::SnapshotsNotInTrash,
+            Self::SnapshotsBusy => ErrorCode::SnapshotsBusy,
             Self::AdminUnlockRequired => ErrorCode::AdminUnlockRequired,
             Self::AdminConfirmationMismatch => ErrorCode::AdminConfirmationMismatch,
             Self::Internal(_) => ErrorCode::Internal,
@@ -529,7 +539,7 @@ impl ApiError {
 
     fn retry_after_secs(&self) -> Option<u64> {
         match self {
-            Self::Busy | Self::UploadsBusy => Some(1),
+            Self::Busy | Self::UploadsBusy | Self::SnapshotsBusy => Some(1),
             Self::StorageDiskFull => Some(600),
             Self::RateLimited { retry_after_secs } | Self::SgdbBusy { retry_after_secs } => {
                 Some((*retry_after_secs).max(1))
@@ -706,6 +716,7 @@ mod tests {
             ErrorCode::SnapshotsMissingBlobs,
             ErrorCode::SnapshotsInvalidManifest,
             ErrorCode::SnapshotsNotInTrash,
+            ErrorCode::SnapshotsBusy,
             ErrorCode::AdminUnlockRequired,
             ErrorCode::AdminConfirmationMismatch,
             ErrorCode::Internal,
@@ -893,6 +904,11 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(retry.as_deref(), Some("1"));
         assert_eq!(json["code"], "uploads.busy");
+
+        let (status, retry, json) = body_of(ApiError::SnapshotsBusy).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.as_deref(), Some("1"));
+        assert_eq!(json["code"], "snapshots.busy");
 
         let (status, retry, json) = body_of(ApiError::StorageDiskFull).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

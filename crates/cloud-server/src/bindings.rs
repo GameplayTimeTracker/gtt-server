@@ -18,8 +18,8 @@ use protocol::{
     Platform, RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
     RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
     SessionSource, Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile,
-    SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList, TrashedSnapshot, UserGame,
-    UserGameDetail, Visibility,
+    SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList, TrashListQuery,
+    TrashedSnapshot, UserGame, UserGameDetail, Visibility,
 };
 
 use crate::{
@@ -103,6 +103,7 @@ fn types() -> Types {
         .register::<SnapshotListPage>()
         .register::<TrashedSnapshot>()
         .register::<TrashList>()
+        .register::<TrashListQuery>()
         .register::<RetentionRule>()
         .register::<RetentionPolicy>()
         .register::<GameRetention>()

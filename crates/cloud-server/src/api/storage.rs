@@ -5,13 +5,15 @@
 //! - `PUT /api/v1/admin/users/{id}/quota` ([`set_quota`], `users.manage`): audit `user.quota`; the same value again
 //!   writes no row. A lowered quota deletes nothing, it refuses new uploads until the user is under it.
 //!
-//! "Used" is the sum of the user's blob sizes, "reserved" the declared sizes of the open uploads that have not
-//! expired: the numbers the upload quota check uses. [`usage`] runs that check's own queries
-//! ([`crate::api::uploads::USED_BYTES`], [`crate::api::uploads::OPEN_UPLOADS`]); the admin overview counts the same
-//! rows for all users at once.
+//! "Used" is the sum of the user's blob sizes plus [`SNAPSHOT_ENTRY_QUOTA_BYTES`] for each entry of the user's live
+//! and trashed snapshots ([ADR 0066] § M1, from `save_snapshots.file_count`); "reserved" the declared sizes of the open
+//! uploads that have not expired: the numbers the quota checks of the upload create, the upload completion and the
+//! snapshot commit use. [`usage`] runs those checks' own queries ([`used_bytes`],
+//! [`crate::api::uploads::OPEN_UPLOADS`]); the admin overview counts the same rows for all users at once.
 //!
 //! [ADR 0061]: ../../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 //! [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+//! [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 
 use axum::{
     Json,
@@ -27,7 +29,7 @@ use crate::{
     api::{
         ApiJson,
         types::{AdminStorage, SetQuotaRequest, UserStorage},
-        uploads::{OPEN_UPLOADS, USED_BYTES},
+        uploads::OPEN_UPLOADS,
     },
     audit,
     auth::{AuthAny, RequirePermission, StorageView, UsersManage},
@@ -39,6 +41,25 @@ use crate::{
 ///
 /// [ADR 0059]: ../../../../docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
 const MAX_QUOTA: i64 = (1 << 53) - 1;
+
+/// What one entry of a live or trashed snapshot counts against the quota ([ADR 0066] § M1): about the real cost of an
+/// entry row with a short path and its index entries.
+///
+/// [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
+pub const SNAPSHOT_ENTRY_QUOTA_BYTES: i64 = 256;
+
+/// The user's used bytes: the blob sizes plus [`SNAPSHOT_ENTRY_QUOTA_BYTES`] per entry of the user's snapshots (live
+/// and in the trash). Every quota check and both storage views use this number.
+pub(crate) async fn used_bytes(conn: &mut PgConnection, user_id: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT (coalesce((SELECT sum(size) FROM blobs WHERE user_id = $1), 0)
+                 + $2 * coalesce((SELECT sum(file_count) FROM save_snapshots WHERE user_id = $1), 0))::bigint",
+    )
+    .bind(user_id)
+    .bind(SNAPSHOT_ENTRY_QUOTA_BYTES)
+    .fetch_one(conn)
+    .await
+}
 
 /// A `bigint` from the database as bytes. The columns have CHECKs against negative values.
 fn bytes(value: i64) -> u64 {
@@ -58,10 +79,7 @@ async fn usage(
     else {
         return Ok(None);
     };
-    let used: i64 = sqlx::query_scalar(USED_BYTES)
-        .bind(user_id)
-        .fetch_one(&mut *conn)
-        .await?;
+    let used = used_bytes(conn, user_id).await?;
     let (_, reserved): (i64, i64) = sqlx::query_as(OPEN_UPLOADS)
         .bind(user_id)
         .fetch_one(&mut *conn)
@@ -93,7 +111,7 @@ async fn rows(
 ) -> Result<Vec<UserStorage>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT u.id, u.username, u.display_name, u.is_active, u.storage_quota_bytes,
-                coalesce(b.used, 0)::bigint AS used,
+                (coalesce(b.used, 0) + $2 * coalesce(s.entries, 0))::bigint AS used,
                 coalesce(r.reserved, 0)::bigint AS reserved,
                 coalesce(s.live, 0)::bigint AS live,
                 coalesce(s.trashed, 0)::bigint AS trashed
@@ -102,12 +120,14 @@ async fn rows(
          LEFT JOIN (SELECT user_id, sum(expected_size) AS reserved FROM upload_sessions
                     WHERE status = 'open' AND expires_at > now() GROUP BY user_id) r ON r.user_id = u.id
          LEFT JOIN (SELECT user_id, count(*) FILTER (WHERE deleted_at IS NULL) AS live,
-                           count(*) FILTER (WHERE deleted_at IS NOT NULL) AS trashed
+                           count(*) FILTER (WHERE deleted_at IS NOT NULL) AS trashed,
+                           sum(file_count) AS entries
                     FROM save_snapshots GROUP BY user_id) s ON s.user_id = u.id
          WHERE ($1::uuid IS NULL OR u.id = $1)
          ORDER BY used DESC, u.username",
     )
     .bind(only)
+    .bind(SNAPSHOT_ENTRY_QUOTA_BYTES)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter()

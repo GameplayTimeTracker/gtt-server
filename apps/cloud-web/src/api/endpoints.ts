@@ -135,7 +135,11 @@ export const deleteSnapshot = (snapshotId: string) =>
 /** The link of the zip. A plain `<a download>` points here; the browser saves the stream (ADR 0065). */
 export const archiveUrl = (snapshotId: string) => `${API}/snapshots/${id(snapshotId)}/archive`
 
-export const getTrash = () => api.get<TrashList>(`${API}/snapshots/trash`)
+/** One page of the trash, the latest deletion first. `before` is the `next_before` of the page before. */
+export function getTrash(before: string | null = null): Promise<TrashList> {
+  const query = before ? `?${new URLSearchParams({ before })}` : ''
+  return api.get<TrashList>(`${API}/snapshots/trash${query}`)
+}
 export const undeleteSnapshot = (snapshotId: string) =>
   api.post<Snapshot>(`${API}/snapshots/${id(snapshotId)}:undelete`)
 export const purgeSnapshot = (snapshotId: string) =>

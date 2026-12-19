@@ -362,6 +362,27 @@ describe('the trash page', () => {
     expect(rows[0]!.textContent).toContain('Jan 10, 2027')
   })
 
+  it('loads more with next_before', async () => {
+    const api = mockApi({
+      ...base(),
+      'GET /api/v1/snapshots/trash': (call) =>
+        call.url.includes('before=')
+          ? json({
+              snapshots: [trashed({ id: 'older', created_at: '2026-11-01T10:00:00Z' }, 'Celeste')],
+            })
+          : json({ snapshots: [trashed()], next_before: 'cursor 1' }),
+    })
+    await mountApp('/saves/trash')
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(1)
+    await button('Load more').trigger('click')
+    await settle()
+    const rows = document.querySelectorAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]!.textContent).toContain('Celeste')
+    expect(api.calls.some((c) => c.url.endsWith('trash?before=cursor+1'))).toBe(true)
+    expect(hasButton('Load more')).toBe(false)
+  })
+
   it('explains the empty trash', async () => {
     mockApi({ ...base(), 'GET /api/v1/snapshots/trash': json({ snapshots: [] }) })
     await mountApp('/saves/trash')

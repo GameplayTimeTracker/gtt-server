@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Admin: the storage use of every user and the free space of the data volume (ADR 0064, ADR 0065). The server sorts
-// the users, largest first.
-import { onMounted, ref } from 'vue'
+// the users, largest first. An admin with `files.read_any` gets a link to each user's saves (ADR 0066): an admin without
+// `users.manage` cannot open the user list, which has the other link.
+import { computed, onMounted, ref } from 'vue'
 import type { AdminStorage } from '../../api/bindings'
 import { isApiError } from '../../api/client'
 import { getAdminStorage } from '../../api/endpoints'
@@ -9,9 +10,11 @@ import AdminNav from '../../components/AdminNav.vue'
 import PageHeading from '../../components/PageHeading.vue'
 import { formatBytes } from '../../format'
 import { describeError } from '../../messages'
+import { hasPermission, sessionState } from '../../stores/session'
 
 const storage = ref<AdminStorage | null>(null)
 const error = ref<string | null>(null)
+const canReadSaves = computed(() => hasPermission(sessionState.user, 'files.read_any'))
 
 onMounted(async () => {
   try {
@@ -63,6 +66,9 @@ onMounted(async () => {
                 <th scope="col">Quota</th>
                 <th scope="col">Snapshots</th>
                 <th scope="col">In the trash</th>
+                <th v-if="canReadSaves" scope="col">
+                  <span class="visually-hidden">Saves</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -76,6 +82,15 @@ onMounted(async () => {
                 <td>{{ row.quota_bytes == null ? 'Unlimited' : formatBytes(row.quota_bytes) }}</td>
                 <td>{{ row.snapshot_count }}</td>
                 <td>{{ row.trashed_snapshot_count }}</td>
+                <td v-if="canReadSaves">
+                  <RouterLink
+                    to="adminUserSaves"
+                    :params="{ id: row.user_id }"
+                    :aria-label="`Saves of ${row.username}`"
+                  >
+                    Saves
+                  </RouterLink>
+                </td>
               </tr>
             </tbody>
           </table>

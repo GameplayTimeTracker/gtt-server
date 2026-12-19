@@ -4,10 +4,15 @@
 //! - `POST /api/v1/uploads` `{ sha256, size }` ([`create`]): `200 exists` when the user has the blob (its
 //!   `unreferenced_since`, when set, becomes now, [ADR 0062]); a size of 0 stores the empty blob at once and answers
 //!   `exists` too. Otherwise, under the user's row lock: the user's open upload of the same hash and size again
-//!   (`201` at its offset), or a new one after the limit of 8, the quota and the free space checks.
-//! - `PATCH /api/v1/uploads/{id}` ([`append`]): takes a chunk slot ([`crate::uploads::ChunkSlots`]), reads the
+//!   (`201` at its offset), or a new one after the limit of 8, the quota and the free space checks. The free space
+//!   check counts the bytes still to come of every open upload of every user ([ADR 0066] § Hardening): the free bytes
+//!   minus those, minus this size, below `GTT_MIN_FREE_BYTES` is `503 storage.disk_full`.
+//! - `PATCH /api/v1/uploads/{id}` ([`append`]): takes a chunk slot ([`crate::slots::Slots`]), reads the
 //!   chunk into memory, then writes it under the upload's row lock and stores the new hash state. The chunk that
-//!   reaches the declared size completes the upload in the same transaction.
+//!   reaches the declared size completes the upload in the same transaction. The locked part runs in its own spawned
+//!   task that owns the transaction, the chunk and the slot, and the request only waits for it ([ADR 0066] § L2): a
+//!   dropped request (the 30 s limit, a disconnect) cannot release the row lock in the middle of a write, so a stale
+//!   write can never cut off a later chunk.
 //! - `HEAD /api/v1/uploads/{id}` ([`head`]): the offset and the length.
 //! - `POST /api/v1/uploads/{id}/complete` ([`complete`]): completes an upload whose last answer was lost; idempotent.
 //! - `POST /api/v1/blobs:check` `{ hashes }` ([`check`]): the hashes the user has no blob for.
@@ -27,11 +32,18 @@
 //!   could be stored as an empty blob, and a later upload of the real file would be answered with it.
 //! - Completion skips the quota check when the user already has the blob (another upload stored it): the upload then
 //!   adds nothing.
+//! - Completion checks that the temp file's length is the declared size before it promotes the file ([ADR 0066]
+//!   § L2). A missing file or another length marks the upload `failed` and answers `422 uploads.hash_mismatch`, as a
+//!   wrong hash does: the bytes on disk are not the bytes that were hashed, and the client must upload the file again.
+//! - A `PATCH` at offset 0 makes a missing temp file; at a later offset a missing file is a `500`. A create whose
+//!   commit failed ambiguously keeps its temp file ([ADR 0066] § L1), but if the row exists without a file, the client
+//!   resumes at offset 0 and the upload works.
 //!
 //! **Crash safety at completion.** The blob row is inserted, the temp file is promoted (fsync, rename, fsync of the
 //! folders), and only then the transaction commits. A crash in between leaves a blob file without a row, which the
-//! orphan sweep removes ([ADR 0062]); a commit that fails after the promotion deletes the file at once. A row without
-//! a file never exists.
+//! orphan sweep removes ([ADR 0062]). A commit that fails keeps the promoted file too ([ADR 0066] § L1): the error can
+//! be ambiguous (the commit may have been applied before the connection dropped), and a file without a row costs space
+//! for a day, while a row without a file loses a save. A row without a file never exists.
 //!
 //! **Locks.** A create locks the user's row; a `PATCH` or `/complete` locks the upload's row and, to complete, then the
 //! user's row. Nothing locks an upload row while it holds a user row, so the order never inverts.
@@ -39,6 +51,7 @@
 //! [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //! [ADR 0061]: ../../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 //! [ADR 0062]: ../../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+//! [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 
 use std::collections::HashSet;
 
@@ -64,7 +77,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState, BlobStore,
-    api::{ApiJson, body_read_error},
+    api::{ApiJson, body_read_error, storage::used_bytes},
     auth::{CanUpload, RequireDevice},
     error::{ApiError, FieldError},
     hardening::UPLOAD_CHUNK_LIMIT,
@@ -81,9 +94,10 @@ pub(crate) const OPEN_UPLOADS: &str =
     "SELECT count(*), coalesce(sum(expected_size), 0)::bigint FROM upload_sessions
      WHERE user_id = $1 AND status = 'open' AND expires_at > now()";
 
-/// The sizes of the user's stored blobs.
-pub(crate) const USED_BYTES: &str =
-    "SELECT coalesce(sum(size), 0)::bigint FROM blobs WHERE user_id = $1";
+/// The bytes still to come of every open upload that counts, of every user: the free space check of a create.
+const PENDING_BYTES: &str =
+    "SELECT coalesce(sum(expected_size - received_size), 0)::bigint FROM upload_sessions
+     WHERE status = 'open' AND expires_at > now()";
 
 /// The tus version check of the upload routes ([ADR 0061] § Expiry and the tus headers), before anything else: a
 /// request may leave `Tus-Resumable` out; another value than `1.0.0` is `412 uploads.tus_version`.
@@ -205,10 +219,7 @@ pub async fn create(
         return Err(ApiError::UploadsTooManyOpen);
     }
     if let Some(quota) = quota {
-        let used: i64 = sqlx::query_scalar(USED_BYTES)
-            .bind(user_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let used = used_bytes(&mut tx, user_id).await?;
         if used.saturating_add(reserved).saturating_add(size) > quota {
             return Err(ApiError::StorageQuotaExceeded(QuotaExceededDetails {
                 quota_bytes: bytes(quota),
@@ -217,8 +228,15 @@ pub async fn create(
             }));
         }
     }
+    let pending: i64 = sqlx::query_scalar(PENDING_BYTES)
+        .fetch_one(&mut *tx)
+        .await?;
     let space = state.blobs().space().await.map_err(ApiError::internal)?;
-    if space.free_bytes < state.config().min_free_bytes {
+    let left = space
+        .free_bytes
+        .saturating_sub(bytes(pending))
+        .saturating_sub(bytes(size));
+    if left < state.config().min_free_bytes {
         return Err(ApiError::StorageDiskFull);
     }
 
@@ -242,10 +260,9 @@ pub async fn create(
         .create_temp(upload_id)
         .await
         .map_err(ApiError::internal)?;
-    if let Err(error) = tx.commit().await {
-        delete_temp_logged(state.blobs().as_ref(), upload_id).await;
-        return Err(error.into());
-    }
+    // A failed commit keeps the temp file ([ADR 0066] § L1): the commit may have been applied. Without a row, the
+    // orphan sweep removes the file a day later.
+    tx.commit().await?;
     created(upload_id, 0, expires_at)
 }
 
@@ -451,16 +468,34 @@ pub async fn append(
     let user_id = device.user.id;
 
     // The slot first, then the body: so the chunks in memory never exceed the slots.
-    let _slot = state
+    let slot = state
         .chunk_slots()
         .acquire(user_id)
         .await
         .ok_or(ApiError::UploadsBusy)?;
     let chunk = read_chunk(body).await?;
 
+    // The locked part in its own task, which a dropped request does not cancel ([ADR 0066] § L2). It owns the slot,
+    // since it owns the chunk.
+    let task = tokio::spawn(async move {
+        let _slot = slot;
+        append_locked(&state, id, user_id, offset, chunk).await
+    });
+    task.await.map_err(ApiError::internal)?
+}
+
+/// The part of a `PATCH` under the upload's row lock: the checks, the write, the hash state, and the completion when
+/// the chunk reaches the declared size. Runs in its own task ([`append`]).
+async fn append_locked(
+    state: &AppState,
+    id: Uuid,
+    user_id: Uuid,
+    offset: u64,
+    chunk: Bytes,
+) -> Result<Response, ApiError> {
     let mut tx = state.db().begin().await?;
     let mut row = lock_upload(&mut tx, id, user_id).await?;
-    let tx = match check_open(&state, tx, &row).await? {
+    let mut tx = match check_open(state, tx, &row).await? {
         Ok(tx) => tx,
         Err(_) => {
             return Err(ApiError::UploadsNotOpen {
@@ -490,7 +525,6 @@ pub async fn append(
         .await
         .map_err(ApiError::internal)??;
     row.received_size = end;
-    let mut tx = tx;
     sqlx::query("UPDATE upload_sessions SET received_size = $2, hash_state = $3 WHERE id = $1")
         .bind(id)
         .bind(end)
@@ -499,7 +533,7 @@ pub async fn append(
         .await?;
 
     if end == row.expected_size {
-        complete_locked(&state, tx, &row).await?;
+        complete_locked(state, tx, &row).await?;
     } else {
         tx.commit().await?;
     }
@@ -590,6 +624,22 @@ async fn complete_locked(
         fail(state, tx, row.id).await?;
         return Err(ApiError::UploadsHashMismatch);
     }
+    // The file must hold exactly the bytes that were hashed ([ADR 0066] § L2).
+    let file_len = match blobs.temp_len(row.id).await {
+        Ok(len) => Some(len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(ApiError::internal(error)),
+    };
+    if file_len != Some(bytes(row.expected_size)) {
+        tracing::error!(
+            upload = %row.id,
+            ?file_len,
+            expected = row.expected_size,
+            "the temp file of a complete upload has the wrong length; the upload fails"
+        );
+        fail(state, tx, row.id).await?;
+        return Err(ApiError::UploadsHashMismatch);
+    }
 
     let quota: Option<i64> = sqlx::query_scalar(LOCK_USER)
         .bind(row.user_id)
@@ -604,10 +654,7 @@ async fn complete_locked(
         .fetch_one(&mut *tx)
         .await?;
         if !has_blob {
-            let used: i64 = sqlx::query_scalar(USED_BYTES)
-                .bind(row.user_id)
-                .fetch_one(&mut *tx)
-                .await?;
+            let used = used_bytes(&mut tx, row.user_id).await?;
             // This upload is still open, so `reserved` holds its size once.
             let (_, reserved): (i64, i64) = sqlx::query_as(OPEN_UPLOADS)
                 .bind(row.user_id)
@@ -710,8 +757,11 @@ async fn store_blob(
     })
 }
 
-/// Commits a [`store_blob`]: a failed commit deletes the promoted file; after a commit that pointed at an existing
-/// blob, the temp file is deleted.
+/// Commits a [`store_blob`]; after a commit that pointed at an existing blob, the temp file is deleted. A failed
+/// commit keeps the promoted file ([ADR 0066] § L1): the commit may have been applied, and a row without a file would
+/// lose a save. Without a row, the orphan sweep removes the file a day later.
+///
+/// [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 async fn commit_stored(
     tx: Transaction<'static, Postgres>,
     blobs: &dyn BlobStore,
@@ -719,13 +769,10 @@ async fn commit_stored(
     temp_id: Uuid,
 ) -> Result<(), ApiError> {
     if let Err(error) = tx.commit().await {
-        if let Some(key) = stored.promoted
-            && let Err(delete_error) = blobs.delete_blob(key).await
-        {
+        if let Some(key) = stored.promoted {
             tracing::warn!(
                 storage_key = %key,
-                error = format!("{delete_error:#}"),
-                "cannot delete the file of a blob whose row was not stored"
+                "a commit after a promotion failed; the blob file stays for the orphan sweep"
             );
         }
         return Err(error.into());

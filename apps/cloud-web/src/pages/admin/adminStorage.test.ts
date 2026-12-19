@@ -19,6 +19,11 @@ const overview = () =>
     volume_free_bytes: 50 * GIB,
     volume_total_bytes: 100 * GIB,
   })
+const answers = (me: ReturnType<typeof admin>) => ({
+  'GET /api/v1/server-info': json(serverInfo()),
+  'GET /api/v1/me': json(me),
+  'GET /api/v1/admin/storage': overview(),
+})
 
 describe('the admin storage page', () => {
   it('needs storage.view', async () => {
@@ -47,6 +52,22 @@ describe('the admin storage page', () => {
     expect(rows[0]!.textContent).toContain('5 GiB')
     expect(rows[1]!.textContent).toContain('Unlimited')
     expect(link('Storage', document.querySelector('nav[aria-label="Admin"]')!).exists()).toBe(true)
+  })
+
+  it('has no links to the saves without files.read_any', async () => {
+    mockApi(answers(viewer()))
+    await mountApp('/admin/storage')
+    expect(document.querySelectorAll('a[aria-label^="Saves of"]')).toHaveLength(0)
+  })
+
+  it('links to the saves of each user with files.read_any, also without users.manage', async () => {
+    // This page is then the only way to the saves: the user list needs users.manage.
+    mockApi(answers(admin({ permissions: ['storage.view', 'files.read_any'] })))
+    await mountApp('/admin/storage')
+    expect(link('Saves of bob').attributes('href')).toBe(
+      `/admin/users/${userStorage().user_id}/saves`,
+    )
+    expect(link('Saves of carol').attributes('href')).toBe('/admin/users/u2/saves')
   })
 
   it('shows an error by its code', async () => {

@@ -1,13 +1,10 @@
-//! The parts of the resumable uploads ([ADR 0061]) that are not HTTP: the chunk slots, the SHA-256 state that lives in
-//! `upload_sessions.hash_state`, and the upload expiry job. The routes are in [`crate::api::uploads`].
+//! The parts of the resumable uploads ([ADR 0061]) that are not HTTP: the limits of the chunk slots
+//! ([`crate::slots`]), the SHA-256 state that lives in `upload_sessions.hash_state`, and the upload expiry job. The
+//! routes are in [`crate::api::uploads`].
 //!
 //! [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use protocol::Sha256;
 use sha2::{
@@ -15,7 +12,6 @@ use sha2::{
     digest::common::hazmat::{SerializableState, SerializedState},
 };
 use sqlx::PgPool;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::{BlobStore, jobs};
@@ -32,104 +28,6 @@ pub const CHUNK_SLOT_WAIT: Duration = Duration::from_secs(5);
 /// How long the rows of finished uploads (`completed`, `failed`, `expired`) stay, counted from their creation: 7 days.
 /// A desktop whose answer was lost can ask `/complete` again in that time.
 pub const FINISHED_UPLOAD_ROWS_KEPT_DAYS: i32 = 7;
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Chunk slots
-// ---------------------------------------------------------------------------------------------------------------------
-
-/// The chunk slots of this replica: a [`Semaphore`] for the replica and one per user that is uploading, kept in memory
-/// ([ADR 0053]: a limit per replica). A `PATCH` takes a slot before it reads its body, so the bodies in memory are
-/// at most `total` chunks.
-///
-/// [ADR 0053]: ../../../docs/decisions/0053-several-replicas-with-limits-per-replica.md
-#[derive(Debug)]
-pub struct ChunkSlots {
-    total: Arc<Semaphore>,
-    per_user: usize,
-    wait: Duration,
-    /// The semaphore of every user that holds or waits for a slot. An entry goes when its last holder drops it.
-    users: Arc<Mutex<HashMap<Uuid, Arc<Semaphore>>>>,
-}
-
-impl Default for ChunkSlots {
-    fn default() -> Self {
-        Self::new(CHUNK_SLOTS, CHUNK_SLOTS_PER_USER, CHUNK_SLOT_WAIT)
-    }
-}
-
-impl ChunkSlots {
-    /// `total` slots, `per_user` of them for one user, and a request waits `wait` for one.
-    pub fn new(total: usize, per_user: usize, wait: Duration) -> Self {
-        Self {
-            total: Arc::new(Semaphore::new(total)),
-            per_user,
-            wait,
-            users: Arc::default(),
-        }
-    }
-
-    /// Takes a slot for `user`: first one of the user's, then one of the replica's, both within the wait. `None`
-    /// when there was none in time.
-    pub async fn acquire(&self, user: Uuid) -> Option<ChunkSlot> {
-        let entry = {
-            let mut users = self
-                .users
-                .lock()
-                .expect("the chunk slot map is not poisoned");
-            let semaphore = users
-                .entry(user)
-                .or_insert_with(|| Arc::new(Semaphore::new(self.per_user)))
-                .clone();
-            UserEntry {
-                user,
-                semaphore,
-                users: self.users.clone(),
-            }
-        };
-        let permits = tokio::time::timeout(self.wait, async {
-            let user_permit = entry.semaphore.clone().acquire_owned().await.ok()?;
-            let total_permit = self.total.clone().acquire_owned().await.ok()?;
-            Some((user_permit, total_permit))
-        })
-        .await
-        .ok()
-        .flatten()?;
-        Some(ChunkSlot {
-            _user_permit: permits.0,
-            _total_permit: permits.1,
-            _entry: entry,
-        })
-    }
-}
-
-/// A held chunk slot; dropping it frees the slot.
-#[derive(Debug)]
-pub struct ChunkSlot {
-    // Dropped in this order: the permits first, so the entry sees only the other holders' references.
-    _user_permit: OwnedSemaphorePermit,
-    _total_permit: OwnedSemaphorePermit,
-    _entry: UserEntry,
-}
-
-/// One holder's (or waiter's) reference to a user's semaphore. The last one removes the map entry.
-#[derive(Debug)]
-struct UserEntry {
-    user: Uuid,
-    semaphore: Arc<Semaphore>,
-    users: Arc<Mutex<HashMap<Uuid, Arc<Semaphore>>>>,
-}
-
-impl Drop for UserEntry {
-    fn drop(&mut self) {
-        let Ok(mut users) = self.users.lock() else {
-            return;
-        };
-        // References are only cloned under this lock: the map's own and this one mean no one else holds or waits.
-        if Arc::strong_count(&self.semaphore) == 2 {
-            users.remove(&self.user);
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The hash state
@@ -273,43 +171,6 @@ mod tests {
         let state = new_hash_state();
         assert!(finish_hash_state(&state[1..]).is_err());
         assert!(update_hash_state(&[], b"x").is_err());
-    }
-
-    #[tokio::test]
-    async fn chunk_slots_limit_each_user_and_the_replica() {
-        let slots = ChunkSlots::new(3, 2, Duration::from_millis(50));
-        let (alice, bob, carol) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let a1 = slots.acquire(alice).await.unwrap();
-        let _a2 = slots.acquire(alice).await.unwrap();
-        assert!(slots.acquire(alice).await.is_none(), "the user limit");
-        let _b1 = slots.acquire(bob).await.unwrap();
-        assert!(slots.acquire(carol).await.is_none(), "the replica limit");
-        drop(a1);
-        let _c1 = slots.acquire(carol).await.unwrap();
-        assert_eq!(slots.users.lock().unwrap().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn a_user_entry_goes_with_its_last_slot() {
-        let slots = ChunkSlots::new(4, 1, Duration::from_millis(50));
-        let user = Uuid::new_v4();
-        let first = slots.acquire(user).await.unwrap();
-        // A waiter that gives up leaves the entry to the holder.
-        assert!(slots.acquire(user).await.is_none());
-        assert_eq!(slots.users.lock().unwrap().len(), 1);
-        drop(first);
-        assert!(slots.users.lock().unwrap().is_empty());
-        // A waiter that gets the slot when the holder drops it.
-        let first = slots.acquire(user).await.unwrap();
-        let slots = Arc::new(slots);
-        let waiter = tokio::spawn({
-            let slots = slots.clone();
-            async move { slots.acquire(user).await.is_some() }
-        });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        drop(first);
-        assert!(waiter.await.unwrap());
-        assert!(slots.users.lock().unwrap().is_empty());
     }
 
     /// An upload row of `user` with this status, created and expiring at the given offsets from now (in hours).

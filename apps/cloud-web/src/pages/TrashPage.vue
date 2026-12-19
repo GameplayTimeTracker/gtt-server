@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The trash (ADR 0062, ADR 0065): the snapshots the user deleted, or that retention expired. Restore brings one back,
-// as a kept snapshot. Delete permanently removes it for good, after a confirmation.
+// as a kept snapshot. Delete permanently removes it for good, after a confirmation. The list comes in pages (ADR 0066):
+// "Load more" adds the next one.
 import { onMounted, ref } from 'vue'
 import { isApiError } from '../api/client'
 import { getTrash, purgeSnapshot, undeleteSnapshot } from '../api/endpoints'
@@ -11,6 +12,8 @@ import { formatBytes, formatDateTime } from '../format'
 import { describeError } from '../messages'
 
 const items = ref<TrashedSnapshot[] | null>(null)
+const nextBefore = ref<string | null>(null)
+const loadingMore = ref(false)
 const error = ref<string | null>(null)
 const status = ref<string | null>(null)
 const confirming = ref<string | null>(null)
@@ -18,12 +21,29 @@ const busy = ref(false)
 
 async function load(): Promise<void> {
   try {
-    items.value = (await getTrash()).snapshots
+    const page = await getTrash()
+    items.value = page.snapshots
+    nextBefore.value = page.next_before ?? null
     error.value = null
   } catch (thrown) {
     if (!isApiError(thrown)) throw thrown
     error.value = describeError(thrown)
   }
+}
+
+async function loadMore(): Promise<void> {
+  if (nextBefore.value === null || loadingMore.value) return
+  loadingMore.value = true
+  error.value = null
+  try {
+    const page = await getTrash(nextBefore.value)
+    items.value = [...(items.value ?? []), ...page.snapshots]
+    nextBefore.value = page.next_before ?? null
+  } catch (thrown) {
+    if (!isApiError(thrown)) throw thrown
+    error.value = describeError(thrown)
+  }
+  loadingMore.value = false
 }
 
 async function act(item: TrashedSnapshot, task: () => Promise<void>, done: string): Promise<void> {
@@ -146,6 +166,15 @@ onMounted(load)
         </tbody>
       </table>
     </div>
+    <button
+      v-if="items !== null && nextBefore !== null"
+      type="button"
+      class="btn btn--quiet"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      Load more
+    </button>
   </section>
 </template>
 

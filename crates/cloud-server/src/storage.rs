@@ -20,7 +20,7 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     future::Future,
     io,
-    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -82,15 +82,21 @@ pub trait BlobStore: Send + Sync + 'static {
 
     /// Writes `bytes` at `offset` in the temp file of an upload, then cuts the file to `offset + bytes.len()`. A crash
     /// between the write and the database commit leaves extra bytes that the next write overwrites or cuts off
-    /// ([ADR 0061]). No `fsync`: [`BlobStore::promote`] makes the file durable. The temp file must exist.
+    /// ([ADR 0061]). No `fsync`: [`BlobStore::promote`] makes the file durable. The temp file must exist, except for a
+    /// write at offset 0, which makes a missing one ([ADR 0066] § L1: a create whose commit failed ambiguously may have
+    /// a row without a file).
     ///
     /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
+    /// [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
     fn write_temp(
         &self,
         upload_id: Uuid,
         offset: u64,
         bytes: Bytes,
     ) -> BoxFuture<'_, io::Result<()>>;
+
+    /// The length of the temp file of an upload.
+    fn temp_len(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<u64>>;
 
     /// The whole temp file of an upload. For tests: production code never reads a temp file back.
     fn read_temp(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<Vec<u8>>>;
@@ -158,11 +164,12 @@ const DIR_MODE: u32 = 0o700;
 
 impl LocalBlobStore {
     /// The startup check ([ADR 0061]): `data_dir` must be an existing folder. Creates `blobs/` and `tmp/uploads/`
-    /// under it (mode `0700`) when missing, deletes the probe files that an earlier crash left, writes a probe file in
+    /// under it when missing and sets their mode to `0700` also when they exist ([ADR 0066]), deletes the probe files that an earlier crash left, writes a probe file in
     /// `tmp/uploads/`, renames it into `blobs/` and deletes it. So a data volume that is not writable, or whose two
     /// folders are not on one file system, stops the server at start.
     ///
     /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
+    /// [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
     pub async fn open(data_dir: impl Into<PathBuf>) -> Result<Self, OpenError> {
         let data_dir = data_dir.into();
         tokio::task::spawn_blocking(move || Self::open_blocking(data_dir))
@@ -195,6 +202,8 @@ impl LocalBlobStore {
                 .mode(DIR_MODE)
                 .create(dir)
                 .map_err(fail("create", dir))?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))
+                .map_err(fail("set the mode of", dir))?;
         }
         for dir in [&blobs, &uploads] {
             remove_probes(dir).map_err(fail("clean up", dir))?;
@@ -366,10 +375,16 @@ impl BlobStore for LocalBlobStore {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "offset overflow"))?;
             let file = OpenOptions::new()
                 .write(true)
+                .create(offset == 0)
+                .mode(FILE_MODE)
                 .open(store.temp_path(upload_id))?;
             file.write_all_at(&bytes, offset)?;
             file.set_len(end)
         })
+    }
+
+    fn temp_len(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<u64>> {
+        self.blocking(move |store| Ok(fs::metadata(store.temp_path(upload_id))?.len()))
     }
 
     fn read_temp(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<Vec<u8>>> {
@@ -473,8 +488,6 @@ pub(crate) async fn read_all(mut read: BlobRead) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     fn mode(path: &Path) -> u32 {
@@ -539,26 +552,20 @@ mod tests {
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let text = result.unwrap_err().to_string();
         assert!(text.starts_with("GTT_DATA_DIR: cannot create"), "{text}");
+    }
 
-        // The folders exist, but the temp folder is read-only: the probe cannot be written.
-        LocalBlobStore::open(temp.path()).await.unwrap();
-        let uploads = temp.path().join("tmp/uploads");
+    #[tokio::test]
+    async fn open_sets_mode_0700_on_folders_that_exist() {
+        let temp = tempfile::tempdir().unwrap();
+        let (blobs, uploads) = (temp.path().join("blobs"), temp.path().join("tmp/uploads"));
+        fs::create_dir_all(&blobs).unwrap();
+        fs::create_dir_all(&uploads).unwrap();
+        // Too open, and read-only: both are set to 0700, so the probe works.
+        fs::set_permissions(&blobs, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&uploads, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = LocalBlobStore::open(temp.path()).await;
-        fs::set_permissions(&uploads, fs::Permissions::from_mode(0o700)).unwrap();
-        let text = result.unwrap_err().to_string();
-        assert!(text.starts_with("GTT_DATA_DIR: cannot write"), "{text}");
-
-        // A read-only blob folder: the rename fails.
-        let blobs = temp.path().join("blobs");
-        fs::set_permissions(&blobs, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = LocalBlobStore::open(temp.path()).await;
-        fs::set_permissions(&blobs, fs::Permissions::from_mode(0o700)).unwrap();
-        let text = result.unwrap_err().to_string();
-        assert!(
-            text.starts_with("GTT_DATA_DIR: cannot rename a file into"),
-            "{text}"
-        );
+        LocalBlobStore::open(temp.path()).await.unwrap();
+        assert_eq!(mode(&blobs), 0o700);
+        assert_eq!(mode(&uploads), 0o700);
         assert_eq!(
             fs::read_dir(&uploads).unwrap().count(),
             0,
@@ -606,16 +613,29 @@ mod tests {
         assert_eq!(store.read_temp(upload).await.unwrap(), b"he\0\0x");
         assert_eq!(mode(&path), 0o600);
 
-        // No temp file: an error, and nothing is made.
+        assert_eq!(store.temp_len(upload).await.unwrap(), 5);
+
+        // No temp file: a write past offset 0 is an error, and nothing is made.
         assert_eq!(
             store
-                .write_temp(id(2), 0, Bytes::from_static(b"x"))
+                .write_temp(id(2), 1, Bytes::from_static(b"x"))
                 .await
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
         );
         assert!(!store.temp_path(id(2)).exists());
+        assert_eq!(
+            store.temp_len(id(2)).await.unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        // A write at offset 0 makes it ([ADR 0066] § L1).
+        store
+            .write_temp(id(2), 0, Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        assert_eq!(store.read_temp(id(2)).await.unwrap(), b"x");
+        assert_eq!(mode(&store.temp_path(id(2))), 0o600);
     }
 
     #[tokio::test]

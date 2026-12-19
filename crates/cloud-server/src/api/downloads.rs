@@ -5,6 +5,8 @@
 //!   `Range`; another user's blob and a malformed ID are `404`. `200` (or `206` with `Content-Range`) with
 //!   `Content-Length`, `Accept-Ranges: bytes` and an `ETag` that is the quoted SHA-256; a range outside the file is
 //!   `416 request.range_not_satisfiable` with `Content-Range: bytes */<size>`.
+//!   A user who runs [`crate::downloads::BLOBS_PER_USER`] blob downloads on this replica gets `429 rate_limited` with
+//!   `Retry-After: 5` ([ADR 0066]); the slot is taken before the database is read and lives in the body.
 //! - `GET /api/v1/snapshots/{id}/archive` ([`archive`]): the session, or a device with `can_download`. The caller's
 //!   live snapshot (one in the trash, or of a deleted user game, is `404`) as a zip, chunked. A user who runs
 //!   [`crate::downloads::ARCHIVES_PER_USER`] archive downloads on this replica gets `429 rate_limited` with
@@ -24,6 +26,7 @@
 //!   The game's display name and the snapshot's time (`created_at`, the desktop's time, in UTC) name the file.
 //!
 //! [ADR 0063]: ../../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+//! [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 
 use axum::{
     extract::{Path, State},
@@ -63,6 +66,12 @@ pub async fn blob(
     request_headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let blob_id = parse_id(&id)?;
+    let slot = state
+        .blob_download_slots()
+        .try_acquire(caller.user().id)
+        .ok_or(ApiError::RateLimited {
+            retry_after_secs: ARCHIVE_RETRY_AFTER_SECS,
+        })?;
     let (sha256, size, storage_key): (String, i64, Uuid) = sqlx::query_as(
         "SELECT sha256::text, size, storage_key FROM blobs WHERE id = $1 AND user_id = $2",
     )
@@ -113,7 +122,7 @@ pub async fn blob(
                 .map_err(ApiError::internal)?,
         );
     }
-    let body = blob_body(DOWNLOAD_STALL_TIMEOUT, read.reader, len, blob_id);
+    let body = blob_body(DOWNLOAD_STALL_TIMEOUT, read.reader, len, slot, blob_id);
     Ok((status, headers, body).into_response())
 }
 

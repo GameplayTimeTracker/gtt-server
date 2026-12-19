@@ -1,17 +1,25 @@
 //! Snapshots ([ADR 0062], [ADR 0060]): the commit, the reads that a desktop uses, and the trash.
 //!
-//! - `POST /api/v1/user-games/{id}/snapshots` ([`commit`]): a device with `can_upload`. The checks, in this order: the
-//!   user game is the caller's and not deleted (else `404`); [`check_manifest`] (`422 snapshots.invalid_manifest`);
-//!   the idempotency key; then, in one transaction, the blobs: the user's blobs that the manifest names are locked
-//!   (`FOR UPDATE`, in ID order), a hash without a locked row is missing (`422 snapshots.missing_blobs`, every missing
-//!   hash once, in the order of the manifest), a size other than the blob's is `snapshots.invalid_manifest` with
-//!   `size_mismatch` and the index of the first such file. The locked blobs get `unreferenced_since = NULL`, then the
-//!   snapshot and its entries are inserted (the entries with one `INSERT … SELECT FROM UNNEST`). `201` and the
-//!   [`Snapshot`]. After the commit, retention runs for the game in its own transaction
-//!   ([`crate::retention::run_for_game`]); its failure is logged and does not fail the commit.
+//! - `POST /api/v1/user-games/{id}/snapshots` ([`commit`]): a device with `can_upload`. It first takes a commit slot
+//!   ([`crate::slots::Slots::commits`], [ADR 0066]; none within 5 s is `503 snapshots.busy`), and only then reads and
+//!   parses the body (up to 16 MiB), so a replica never holds more parsed manifests than it has slots. The checks, in
+//!   this order: the user game is the caller's and not deleted (else `404`); [`check_manifest`], on the blocking pool
+//!   (`422 snapshots.invalid_manifest`); the idempotency key; then, in one transaction: the user's row is locked and
+//!   the quota checked ([`check_commit_quota`], `403 storage.quota_exceeded`), then the blobs: the user's blobs that the
+//!   manifest names are locked (`FOR UPDATE`, in ID order), a hash without a locked row is missing
+//!   (`422 snapshots.missing_blobs`, every missing hash once, in the order of the manifest), a size other than the
+//!   blob's is `snapshots.invalid_manifest` with `size_mismatch` and the index of the first such file. The locked
+//!   blobs get `unreferenced_since = NULL`, then the snapshot and its entries are inserted (the entries with one
+//!   `INSERT … SELECT FROM UNNEST`). `201` and the [`Snapshot`]. After the commit, retention runs for the game in its
+//!   own transaction ([`crate::retention::run_for_game`]); its failure is logged and does not fail the commit.
+//!
+//!   **Lock order of the commit:** the user's row, then the blob rows. The upload create and completion take the
+//!   user's row before they touch a blob row too (completion: upload row, user row, blob row; the commit has no upload
+//!   row), and blob GC skips locked blobs (`SKIP LOCKED`) and never locks a user, so the order never inverts.
 //! - `GET /api/v1/user-games/{id}/snapshots?before=&limit=` ([`list`]): the session, or a device with
 //!   `can_download`. The live snapshots of the game, newest first by `(created_at, id)` (the client's time), keyset
 //!   paging with the opaque cursor of the session list ([`super::sessions`]).
+//! - `GET /api/v1/snapshots/trash?before=&limit=` ([`trash`]): one page of the trash, the latest deletion first.
 //! - `GET /api/v1/snapshots/{id}` ([`manifest`]): the session, or a device with `can_download`. The snapshot and its
 //!   files, ordered by path (byte order, `COLLATE "C"`). A snapshot in the trash is `404` here: only the trash list
 //!   shows it.
@@ -35,20 +43,21 @@
 //!
 //! [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //! [ADR 0062]: ../../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+//! [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 
 use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{FromRequest, Path, Query, Request, State, rejection::QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use protocol::{
-    InvalidManifestDetails, ManifestProblem, MissingBlobsDetails, SNAPSHOT_LIST_DEFAULT_LIMIT,
-    SNAPSHOT_LIST_MAX_LIMIT, Sha256, Snapshot, SnapshotFile, SnapshotListPage, SnapshotListQuery,
-    SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, TrashList, TrashedSnapshot, WireTime,
-    check_manifest,
+    InvalidManifestDetails, ManifestProblem, MissingBlobsDetails, QuotaExceededDetails,
+    SNAPSHOT_LIST_DEFAULT_LIMIT, SNAPSHOT_LIST_MAX_LIMIT, Sha256, Snapshot, SnapshotFile,
+    SnapshotListPage, SnapshotListQuery, SnapshotManifest, SnapshotManifestFile, SnapshotTrigger,
+    TrashList, TrashListQuery, TrashedSnapshot, WireTime, check_manifest,
 };
 use serde::Deserialize;
 use sqlx::{PgConnection, Row, postgres::PgRow};
@@ -60,6 +69,8 @@ use crate::{
     api::{
         ApiJson,
         sessions::{decode_cursor, encode_cursor},
+        storage::{SNAPSHOT_ENTRY_QUOTA_BYTES, used_bytes},
+        uploads::OPEN_UPLOADS,
     },
     auth::{AuthAnyDownload, AuthUser, CanUpload, RequireDevice},
     error::{ApiError, FieldError},
@@ -184,14 +195,25 @@ fn committed(status: StatusCode, snapshot: Snapshot) -> Response {
 }
 
 /// `POST /api/v1/user-games/{id}/snapshots` (a device, `can_upload`). See the module docs.
+///
+/// The body is taken as the raw [`Request`], so the commit slot is held before a byte of it is read or parsed. The
+/// route's `DefaultBodyLimit` (16 MiB) still applies: [`ApiJson`] reads it through the same extractor.
 pub async fn commit(
     State(state): State<AppState>,
     device: RequireDevice<CanUpload>,
     Path(id): Path<String>,
-    ApiJson(body): ApiJson<CommitBody>,
+    request: Request,
 ) -> Result<Response, ApiError> {
     let user_game_id = parse_id(&id)?;
     let (user_id, device_id) = (device.user.id, device.device_id);
+
+    // The slot first, then the body ([ADR 0066] § H1).
+    let _slot = state
+        .commit_slots()
+        .acquire(user_id)
+        .await
+        .ok_or(ApiError::SnapshotsBusy)?;
+    let ApiJson(body) = ApiJson::<CommitBody>::from_request(request, &state).await?;
 
     let files = body
         .files
@@ -209,13 +231,35 @@ pub async fn commit(
 
     let mut conn = state.db().acquire().await?;
     require_live_user_game(&mut conn, user_game_id, user_id).await?;
-    check_manifest(body.created_at, &files, WireTime::now())
-        .map_err(ApiError::SnapshotsInvalidManifest)?;
+    // Linear in the path bytes since protocol 0.2.1, but up to 100 000 files: off the async workers.
+    let created_at = body.created_at;
+    let (files, checked) = tokio::task::spawn_blocking(move || {
+        let checked = check_manifest(created_at, &files, WireTime::now());
+        (files, checked)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    checked.map_err(ApiError::SnapshotsInvalidManifest)?;
     if let Some(stored) = stored_by_key(&mut conn, device_id, body.client_snapshot_id).await? {
         return Ok(committed(StatusCode::OK, stored));
     }
 
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    // The user's row first, then the blobs (see the module docs for the lock order).
+    let quota: Option<i64> =
+        sqlx::query_scalar("SELECT storage_quota_bytes FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    // A concurrent commit of the same key that committed while this one waited for the lock: its entries now count
+    // against the quota, so answer it before the quota check.
+    if let Some(stored) = stored_by_key(&mut tx, device_id, body.client_snapshot_id).await? {
+        tx.rollback().await?;
+        return Ok(committed(StatusCode::OK, stored));
+    }
+    if let Some(quota) = quota {
+        check_commit_quota(&mut tx, user_id, quota, files.len()).await?;
+    }
     let inserted = insert_snapshot(
         &mut tx,
         &NewSnapshot {
@@ -251,6 +295,35 @@ pub async fn commit(
         );
     }
     Ok(committed(StatusCode::CREATED, snapshot))
+}
+
+/// The quota check of a commit ([ADR 0066] § M1), under the user's row lock: the used bytes
+/// ([`crate::api::storage::used_bytes`]), the open uploads' reservations and [`SNAPSHOT_ENTRY_QUOTA_BYTES`] for each
+/// entry of the new snapshot must fit in `quota`; else `403 storage.quota_exceeded` with the numbers.
+///
+/// [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
+async fn check_commit_quota(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    quota: i64,
+    entries: usize,
+) -> Result<(), ApiError> {
+    let used = used_bytes(conn, user_id).await?;
+    let (_, reserved): (i64, i64) = sqlx::query_as(OPEN_UPLOADS)
+        .bind(user_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    let cost = i64::try_from(entries)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(SNAPSHOT_ENTRY_QUOTA_BYTES);
+    if used.saturating_add(reserved).saturating_add(cost) > quota {
+        return Err(ApiError::StorageQuotaExceeded(QuotaExceededDetails {
+            quota_bytes: bytes(quota),
+            used_bytes: bytes(used),
+            reserved_bytes: bytes(reserved),
+        }));
+    }
+    Ok(())
 }
 
 /// A snapshot to insert ([`insert_snapshot`]): the commit's checked input.
@@ -421,12 +494,23 @@ impl Paging {
         query: Result<Query<SnapshotListQuery>, QueryRejection>,
     ) -> Result<Self, ApiError> {
         let Query(query) = query.map_err(|_| ApiError::field("query", FieldError::InvalidBody))?;
-        let limit = query.limit.unwrap_or(SNAPSHOT_LIST_DEFAULT_LIMIT);
+        Self::from_parts(query.before, query.limit)
+    }
+
+    /// The same checks for the trash list ([`trash`]).
+    fn from_trash_query(
+        query: Result<Query<TrashListQuery>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let Query(query) = query.map_err(|_| ApiError::field("query", FieldError::InvalidBody))?;
+        Self::from_parts(query.before, query.limit)
+    }
+
+    fn from_parts(before: Option<String>, limit: Option<u32>) -> Result<Self, ApiError> {
+        let limit = limit.unwrap_or(SNAPSHOT_LIST_DEFAULT_LIMIT);
         if !(1..=SNAPSHOT_LIST_MAX_LIMIT).contains(&limit) {
             return Err(ApiError::field("limit", FieldError::OutOfRange));
         }
-        let before = query
-            .before
+        let before = before
             .as_deref()
             .map(|cursor| {
                 decode_cursor(cursor).ok_or(ApiError::field("before", FieldError::InvalidBody))
@@ -634,46 +718,53 @@ pub async fn action(
     }
 }
 
-/// `GET /api/v1/snapshots/trash` (cookie): every snapshot in the user's trash, the latest deletion first (ties by ID,
-/// newest first), each with its game's display name and its purge time (`deleted_at` plus
-/// `GTT_TRASH_RETENTION_DAYS`). Snapshots of a deleted user game are left out, as every route answers them `404`.
+/// `GET /api/v1/snapshots/trash?before=&limit=` (cookie): one page of the user's trash ([ADR 0066]), the latest
+/// deletion first (ties by ID, newest first), keyset paging by `(deleted_at, id)` with the cursor of the snapshot list
+/// and its `limit` rules ([`Paging`]). Each snapshot comes with its game's display name and its purge time
+/// (`deleted_at` plus `GTT_TRASH_RETENTION_DAYS`). Snapshots of a deleted user game are left out, as every route
+/// answers them `404`.
+///
+/// [ADR 0066]: ../../../../docs/decisions/0066-s1-security-review-decisions.md
 pub async fn trash(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
+    query: Result<Query<TrashListQuery>, QueryRejection>,
 ) -> Result<Json<TrashList>, ApiError> {
-    let rows = sqlx::query(concat!(
-        select_snapshots!(),
-        " JOIN user_games ug ON ug.id = s.user_game_id AND ug.deleted_at IS NULL
+    let Paging { limit, before } = Paging::from_trash_query(query)?;
+    let rows = sqlx::query(
+        "SELECT s.id, s.user_game_id, s.device_id, d.name AS device_name, s.trigger, s.file_count, s.total_size,
+                s.client_created_at, s.created_at, s.deleted_at, s.kept, ug.display_name AS game_display_name
+         FROM save_snapshots s LEFT JOIN devices d ON d.id = s.device_id
+         JOIN user_games ug ON ug.id = s.user_game_id AND ug.deleted_at IS NULL
          WHERE s.user_id = $1 AND s.deleted_at IS NOT NULL
-         ORDER BY s.deleted_at DESC, s.id DESC"
-    ))
-    .bind(user.user.id)
-    .fetch_all(state.db())
-    .await?;
-    // The display name is not in `select_snapshots!`; a second column list would duplicate it, so it comes by ID.
-    let names: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT id, display_name FROM user_games WHERE user_id = $1 AND deleted_at IS NULL",
+           AND ($2::timestamptz IS NULL OR (s.deleted_at, s.id) < ($2, $3))
+         ORDER BY s.deleted_at DESC, s.id DESC
+         LIMIT $4",
     )
     .bind(user.user.id)
+    .bind(before.map(|(at, _)| at))
+    .bind(before.map(|(_, id)| id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(state.db())
-    .await?
-    .into_iter()
-    .collect();
+    .await?;
+
     let keep_for = time::Duration::days(i64::from(state.config().trash_retention_days));
-    let snapshots = rows
-        .iter()
-        .map(|row| {
-            let snapshot = snapshot_from_row(row)?;
-            let deleted_at: OffsetDateTime = row.try_get("deleted_at")?;
-            Ok(TrashedSnapshot {
-                game_display_name: names
-                    .get(&snapshot.user_game_id)
-                    .cloned()
-                    .unwrap_or_default(),
-                purge_at: wire_time(deleted_at + keep_for)?,
-                snapshot,
-            })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    Ok(Json(TrashList { snapshots }))
+    let limit = limit as usize;
+    let more = rows.len() > limit;
+    let mut snapshots = Vec::with_capacity(rows.len().min(limit));
+    let mut last = None;
+    for row in rows.iter().take(limit) {
+        let snapshot = snapshot_from_row(row)?;
+        let deleted_at: OffsetDateTime = row.try_get("deleted_at")?;
+        last = Some((deleted_at, snapshot.id));
+        snapshots.push(TrashedSnapshot {
+            game_display_name: row.try_get("game_display_name")?,
+            purge_at: wire_time(deleted_at + keep_for)?,
+            snapshot,
+        });
+    }
+    Ok(Json(TrashList {
+        snapshots,
+        next_before: last.filter(|_| more).map(|(at, id)| encode_cursor(at, id)),
+    }))
 }

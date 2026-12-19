@@ -3,20 +3,31 @@
 //! [ADR 0060]: ../../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //! [ADR 0062]: ../../../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
-use std::time::{Duration, Instant};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
 
 use axum::{body::Body, http::StatusCode};
-use protocol::MANIFEST_MAX_FILES;
+use bytes::Bytes;
+use protocol::{MANIFEST_MAX_FILES, SNAPSHOT_PATH_MAX_BYTES};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    Reply, Server,
+    NoAssets, Reply, Server, hasher,
     pairing::Tokens,
-    uploads::{data, sha},
+    router_for,
+    uploads::{data, sha, upload_config},
 };
-use crate::{hardening::SNAPSHOT_COMMIT_LIMIT, testing::db_test};
+use crate::{
+    api::storage::SNAPSHOT_ENTRY_QUOTA_BYTES,
+    hardening::SNAPSHOT_COMMIT_LIMIT,
+    slots::Slots,
+    testing::{db_test, state_with_config},
+};
 
 const MTIME: &str = "2024-05-01T08:00:00.000Z";
 
@@ -443,6 +454,124 @@ db_test! {
         }
         assert_eq!(server.count("SELECT count(*) FROM save_snapshots").await, 2);
         assert_eq!(server.count("SELECT count(*) FROM save_snapshot_entries").await, 1);
+    }
+}
+
+/// A body that never sends anything: a handler that reads it before it takes its slot would hang.
+struct Silent;
+
+impl http_body::Body for Silent {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        Poll::Pending
+    }
+}
+
+db_test! {
+    async fn a_commit_without_a_slot_is_busy_before_its_body_is_read(pool: PgPool) {
+        let state = state_with_config(pool, upload_config(), hasher(4), NoAssets)
+            .with_commit_slots(Slots::new(3, 1, Duration::from_millis(50)));
+        let server = Server { router: router_for(state.clone()), state };
+        let (alice, _, tokens, game) = server.alice_game().await;
+        let held = server.state.commit_slots().acquire(alice).await.unwrap();
+
+        // The body never comes: the answer must not wait for it.
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.post(&snapshots_uri(game), json!({})).bearer(&tokens.access).raw_body(Body::new(Silent)).send(),
+        )
+        .await
+        .expect("the slot is taken before the body is read");
+        reply.assert_error(StatusCode::SERVICE_UNAVAILABLE, "snapshots.busy");
+        assert_eq!(reply.headers.get("retry-after").unwrap(), "1");
+
+        // Another user has slots of their own; the user's slot comes back when it is dropped.
+        drop(held);
+        let reply = server.commit(&tokens.access, game, body(Uuid::now_v7(), "2024-06-01T10:00:00Z", vec![])).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+    }
+}
+
+db_test! {
+    async fn the_review_worst_case_manifest_is_answered_quickly(pool: PgPool) {
+        // ADR 0066 § H1: deep paths of single-letter folders, as many as fit in 16 MiB (about 14 400). Valid paths,
+        // but the blob was never uploaded.
+        let server = Server::uploads(pool);
+        let (_, _, tokens, game) = server.alice_game().await;
+        let content = data(10, 1);
+        let mut files: Vec<Value> = (0..14_400)
+            .map(|i| {
+                let path = format!("{i:06}{}", "/a".repeat((SNAPSHOT_PATH_MAX_BYTES - 6) / 2));
+                assert_eq!(path.len(), SNAPSHOT_PATH_MAX_BYTES);
+                json!({ "path": path, "sha256": sha(&content), "size": 10, "mtime": MTIME })
+            })
+            .collect();
+        let mut request = body(Uuid::now_v7(), "2024-06-01T10:00:00Z", files.clone());
+        while serde_json::to_vec(&request).unwrap().len() > SNAPSHOT_COMMIT_LIMIT {
+            files.truncate(files.len() - 100);
+            request = body(Uuid::now_v7(), "2024-06-01T10:00:00Z", files.clone());
+        }
+        assert!(files.len() >= 14_000, "{}", files.len());
+
+        let start = Instant::now();
+        let reply = server.commit(&tokens.access, game, request).await;
+        let elapsed = start.elapsed();
+        reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "snapshots.missing_blobs");
+        assert_eq!(reply.json["details"]["missing"], json!([sha(&content)]));
+        eprintln!("{} deep paths answered in {elapsed:?}", files.len());
+        // Generous for a debug build on a busy machine; the old check took about 13 s in a release build.
+        assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+    }
+}
+
+db_test! {
+    async fn each_snapshot_entry_counts_against_the_quota(pool: PgPool) {
+        let server = Server::uploads(pool);
+        let (alice, _, tokens, game) = server.alice_game().await;
+        let content = data(10, 1);
+        server.upload_all(&tokens.access, &content).await;
+        // Room for the blob and two entries.
+        let quota = 10 + 2 * SNAPSHOT_ENTRY_QUOTA_BYTES;
+        server.set_quota(alice, Some(quota)).await;
+
+        let first = body(
+            Uuid::now_v7(),
+            "2024-06-01T10:00:00Z",
+            vec![file("a.sav", &content), file("b.sav", &content)],
+        );
+        let reply = server.commit(&tokens.access, game, first.clone()).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+
+        // One more entry goes over the quota, though it needs no new blob.
+        let reply = server
+            .commit(&tokens.access, game, body(Uuid::now_v7(), "2024-06-02T10:00:00Z", vec![file("a.sav", &content)]))
+            .await;
+        reply.assert_error(StatusCode::FORBIDDEN, "storage.quota_exceeded");
+        assert_eq!(
+            reply.json["details"],
+            json!({ "quota_bytes": quota, "used_bytes": quota, "reserved_bytes": 0 })
+        );
+        assert_eq!(server.count("SELECT count(*) FROM save_snapshots").await, 1);
+        // An empty snapshot costs nothing, and a retry of a stored commit is answered as before.
+        let reply = server.commit(&tokens.access, game, body(Uuid::now_v7(), "2024-06-02T10:00:00Z", vec![])).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        let reply = server.commit(&tokens.access, game, first).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+
+        // The open uploads' reservations count too.
+        server.set_quota(alice, Some(quota + SNAPSHOT_ENTRY_QUOTA_BYTES)).await;
+        let reply = server.create(&tokens.access, &data(1, 2)).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        let reply = server
+            .commit(&tokens.access, game, body(Uuid::now_v7(), "2024-06-03T10:00:00Z", vec![file("a.sav", &content)]))
+            .await;
+        reply.assert_error(StatusCode::FORBIDDEN, "storage.quota_exceeded");
+        assert_eq!(reply.json["details"]["reserved_bytes"], 1);
     }
 }
 

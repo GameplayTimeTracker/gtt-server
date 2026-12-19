@@ -12,8 +12,9 @@
 //!   client sees a broken download, never a short file or zip that looks whole.
 //! - **The archive** is a stored zip that the server writes itself, straight into the channel: see [`archive`], also
 //!   for why it does not use `async_zip`.
-//! - **Archive slots.** At most [`ARCHIVES_PER_USER`] archive downloads per user on this replica ([ADR 0053]). The
-//!   slot lives in the response body, so it is free when the body ends, fails or is dropped.
+//! - **Download slots.** At most [`ARCHIVES_PER_USER`] archive downloads and [`BLOBS_PER_USER`] blob downloads per
+//!   user on this replica ([ADR 0053], [ADR 0066]). The slot lives in the response body, so it is free when the body
+//!   ends, fails or is dropped.
 //!
 //! Choices that the ADRs leave open:
 //!
@@ -23,6 +24,7 @@
 //! [ADR 0053]: ../../../docs/decisions/0053-several-replicas-with-limits-per-replica.md
 //! [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //! [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+//! [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
 
 use std::{
     collections::HashMap,
@@ -67,8 +69,14 @@ pub const CHANNEL_CAPACITY: usize = 4;
 /// [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
 pub const ARCHIVES_PER_USER: usize = 2;
 
-/// The `Retry-After` of a refused archive download, in seconds.
+/// The `Retry-After` of a refused archive or blob download, in seconds.
 pub const ARCHIVE_RETRY_AFTER_SECS: u64 = 5;
+
+/// Blob downloads that one user may run at once on one replica ([ADR 0066] § Hardening): the stall timeout bounds one
+/// slow download, this bounds how many.
+///
+/// [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
+pub const BLOBS_PER_USER: usize = 8;
 
 /// The CSP of a download: a unique origin without scripts ([ADR 0063]).
 ///
@@ -263,10 +271,16 @@ async fn send_reader(
     Ok(())
 }
 
-/// The body of a blob download: `len` bytes of `reader`, produced in its own task ([`channel`]). `blob_id` names it in
-/// the log.
-pub fn blob_body(stall: Duration, mut reader: BlobReader, len: u64, blob_id: Uuid) -> Body {
-    let (sender, body) = channel(stall, None, Some(len));
+/// The body of a blob download: `len` bytes of `reader`, produced in its own task ([`channel`]), which holds `slot`
+/// until it ends or is dropped. `blob_id` names it in the log.
+pub fn blob_body(
+    stall: Duration,
+    mut reader: BlobReader,
+    len: u64,
+    slot: DownloadSlot,
+    blob_id: Uuid,
+) -> Body {
+    let (sender, body) = channel(stall, Some(slot), Some(len));
     tokio::spawn(async move {
         let result = send_reader(&mut reader, len, &sender).await;
         finish(sender, result, "blob", blob_id);
@@ -278,7 +292,8 @@ pub fn blob_body(stall: Duration, mut reader: BlobReader, len: u64, blob_id: Uui
 // Archive slots
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The archive downloads that run on this replica, per user ([`ARCHIVES_PER_USER`]).
+/// The downloads of one kind that run on this replica, per user: the archives ([`ARCHIVES_PER_USER`], the
+/// [`Default`]) or the blobs ([`DownloadSlots::blobs`]).
 #[derive(Debug)]
 pub struct DownloadSlots {
     per_user: usize,
@@ -298,6 +313,11 @@ impl DownloadSlots {
             per_user,
             users: Arc::default(),
         }
+    }
+
+    /// The blob download slots: [`BLOBS_PER_USER`] per user.
+    pub fn blobs() -> Self {
+        Self::new(BLOBS_PER_USER)
     }
 
     /// A slot for `user`, or `None` when the user has every slot.
@@ -327,7 +347,7 @@ impl DownloadSlots {
     }
 }
 
-/// One archive download of a user; free when dropped.
+/// One download of a user; free when dropped.
 #[derive(Debug)]
 pub struct DownloadSlot {
     user: Uuid,

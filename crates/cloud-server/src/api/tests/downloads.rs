@@ -562,3 +562,29 @@ db_test! {
         assert_eq!(csp, [CONTENT_SECURITY_POLICY]);
     }
 }
+
+db_test! {
+    async fn the_blob_download_limit_comes_from_the_app_state(pool: PgPool) {
+        let state = state_with_config(pool, super::uploads::upload_config(), hasher(4), NoAssets)
+            .with_blob_download_slots(DownloadSlots::new(1));
+        let server = Server {
+            router: router_for(state.clone()),
+            state,
+        };
+        let content = data(512 * 1024, 11);
+        let (_, tokens, _, _) = server
+            .alice_snapshot("Hades", &[("a.sav", &content, "2024-05-01T08:00:00Z")])
+            .await;
+        let blob = server.upload_all(&tokens.access, &content).await;
+        let first = server.download(&blob_uri(blob), &tokens.access).send_raw().await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let reply = server.download(&blob_uri(blob), &tokens.access).send().await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(reply.json["code"], "rate_limited");
+        assert_eq!(reply.headers.get(header::RETRY_AFTER).unwrap(), "5");
+        // The archive slots are their own.
+        drop(first);
+        let reply = server.download(&blob_uri(blob), &tokens.access).send().await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+}

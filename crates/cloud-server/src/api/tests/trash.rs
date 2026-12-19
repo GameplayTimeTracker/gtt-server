@@ -185,6 +185,66 @@ db_test! {
 }
 
 db_test! {
+    async fn the_trash_list_pages_by_the_latest_deletion(pool: PgPool) {
+        let server = Server::uploads(pool);
+        let (_, cookie, tokens, game) = server.alice_game().await;
+        let other = server.new_user_game(&tokens.access, "Celeste").await;
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let user_game = if i % 2 == 0 { game } else { other };
+            ids.push(server.commit_as(&tokens.access, user_game, "manual", &ago(0, 50 - i), vec![]).await);
+        }
+        // Deleted in this order, the first one hour ago and each next one later; the last two at the same time, so
+        // the ID breaks the tie.
+        for (i, id) in ids.iter().enumerate() {
+            let minutes = [60, 50, 40, 30, 30][i];
+            sqlx::query("UPDATE save_snapshots SET deleted_at = now() - make_interval(mins => $2) WHERE id = $1")
+                .bind(id)
+                .bind(minutes)
+                .execute(server.pool())
+                .await
+                .unwrap();
+        }
+        let expected = [ids[4], ids[3], ids[2], ids[1], ids[0]];
+
+        let mut seen = Vec::new();
+        let mut uri = format!("{TRASH}?limit=2");
+        loop {
+            let page = server.get(&uri).session(&cookie).send().await;
+            assert_eq!(page.status, StatusCode::OK, "{}", page.json);
+            for item in page.json["snapshots"].as_array().unwrap() {
+                let id: Uuid = item["snapshot"]["id"].as_str().unwrap().parse().unwrap();
+                let name = if ids.iter().position(|x| *x == id).unwrap() % 2 == 0 { "Hades" } else { "Celeste" };
+                assert_eq!(item["game_display_name"], name);
+                seen.push(id);
+            }
+            match page.json.get("next_before") {
+                Some(cursor) => uri = format!("{TRASH}?limit=2&before={}", cursor.as_str().unwrap()),
+                None => break,
+            }
+        }
+        assert_eq!(seen, expected);
+
+        // The default limit holds them all, and the last page has no cursor.
+        let page = server.get(TRASH).session(&cookie).send().await;
+        assert_eq!(page.json["snapshots"].as_array().unwrap().len(), 5);
+        assert!(page.json.get("next_before").is_none(), "{}", page.json);
+
+        // The limits and the cursor of the snapshot list.
+        for (query, field) in [
+            ("limit=0", "limit"),
+            ("limit=201", "limit"),
+            ("before=nope", "before"),
+            ("after=x", "query"),
+        ] {
+            let reply = server.get(&format!("{TRASH}?{query}")).session(&cookie).send().await;
+            reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+            assert!(reply.json["details"].get(field).is_some(), "{query}: {}", reply.json);
+        }
+    }
+}
+
+db_test! {
     async fn the_trash_routes_answer_404_for_other_users_bad_ids_and_deleted_games(pool: PgPool) {
         let server = Server::uploads(pool);
         let (_, cookie, tokens, game) = server.alice_game().await;

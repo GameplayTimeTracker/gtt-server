@@ -185,7 +185,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "admin.unlock_required" | "admin.confirmation_mismatch" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -300,7 +300,10 @@ export type ManifestProblem =
 "too_many_files" | 
 /**  A path breaks [`validate_snapshot_path`]. */
 "path_invalid" | 
-/**  Two paths are equal or differ only in case, or a file's path is a folder of another file's path. */
+/**
+ *  Two paths are equal or differ only in case or Unicode normalization, or a file's path is a folder of another
+ *  file's path.
+ */
 "path_conflict" | 
 /**  A size other than the blob's. Only the server checks it: it needs the blobs. */
 "size_mismatch" | 
@@ -613,9 +616,19 @@ export type Totals = {
 	last_played?: string | null,
 };
 
-/**  `GET /api/v1/snapshots/trash` (cookie): every snapshot in the user's trash. */
+/**  `GET /api/v1/snapshots/trash` (cookie): one page of the snapshots in the user's trash ([`TrashListQuery`]). */
 export type TrashList = {
 	snapshots: TrashedSnapshot[],
+	/**  The `before` of the next page; absent on the last page. */
+	next_before?: string | null,
+};
+
+/**  The query of `GET /api/v1/snapshots/trash`: the user's trash, one page at a time. */
+export type TrashListQuery = {
+	/**  The `next_before` of the previous page. Opaque: the client passes it back unchanged. */
+	before?: string | null,
+	/**  1 to [`SNAPSHOT_LIST_MAX_LIMIT`]; [`SNAPSHOT_LIST_DEFAULT_LIMIT`] when missing. */
+	limit?: number | null,
 };
 
 /**  One snapshot in the trash. */

@@ -28,6 +28,7 @@ pub mod retention;
 pub mod server;
 pub mod settings;
 pub mod sgdb_proxy;
+pub mod slots;
 pub mod stats;
 pub mod storage;
 #[cfg(test)]
@@ -68,10 +69,14 @@ pub struct AppState {
     assets: web::SharedAssets,
     /// The files of blobs and uploads: a [`LocalBlobStore`] on `GTT_DATA_DIR` ([`storage`]).
     blobs: Arc<dyn BlobStore>,
-    /// The chunk slots of this replica ([`uploads::ChunkSlots`]).
-    chunk_slots: Arc<uploads::ChunkSlots>,
+    /// The chunk slots of this replica ([`slots::Slots::chunks`]).
+    chunk_slots: Arc<slots::Slots>,
+    /// The commit slots of this replica ([`slots::Slots::commits`]).
+    commit_slots: Arc<slots::Slots>,
     /// The archive download slots of this replica ([`downloads::DownloadSlots`]).
     download_slots: Arc<downloads::DownloadSlots>,
+    /// The blob download slots of this replica ([`downloads::DownloadSlots::blobs`]).
+    blob_download_slots: Arc<downloads::DownloadSlots>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
@@ -97,8 +102,10 @@ impl AppState {
             limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
             blobs,
-            chunk_slots: Arc::default(),
+            chunk_slots: Arc::new(slots::Slots::chunks()),
+            commit_slots: Arc::new(slots::Slots::commits()),
             download_slots: Arc::default(),
+            blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
             sgdb: None,
             proxy_warning_sent: Arc::default(),
         }
@@ -159,14 +166,26 @@ impl AppState {
 
     /// Replaces the chunk slots, for tests that fill them.
     #[cfg(test)]
-    pub(crate) fn with_chunk_slots(mut self, slots: uploads::ChunkSlots) -> Self {
+    pub(crate) fn with_chunk_slots(mut self, slots: slots::Slots) -> Self {
         self.chunk_slots = Arc::new(slots);
         self
     }
 
     /// The chunk slots of this replica.
-    pub fn chunk_slots(&self) -> &uploads::ChunkSlots {
+    pub fn chunk_slots(&self) -> &slots::Slots {
         &self.chunk_slots
+    }
+
+    /// Replaces the commit slots, for tests that fill them.
+    #[cfg(test)]
+    pub(crate) fn with_commit_slots(mut self, slots: slots::Slots) -> Self {
+        self.commit_slots = Arc::new(slots);
+        self
+    }
+
+    /// The commit slots of this replica.
+    pub fn commit_slots(&self) -> &slots::Slots {
+        &self.commit_slots
     }
 
     /// Replaces the archive download slots, for tests that change the limit.
@@ -179,6 +198,18 @@ impl AppState {
     /// The archive download slots of this replica.
     pub fn download_slots(&self) -> &downloads::DownloadSlots {
         &self.download_slots
+    }
+
+    /// Replaces the blob download slots, for tests that change the limit.
+    #[cfg(test)]
+    pub(crate) fn with_blob_download_slots(mut self, slots: downloads::DownloadSlots) -> Self {
+        self.blob_download_slots = Arc::new(slots);
+        self
+    }
+
+    /// The blob download slots of this replica.
+    pub fn blob_download_slots(&self) -> &downloads::DownloadSlots {
+        &self.blob_download_slots
     }
 
     pub fn limits(&self) -> &Limits {

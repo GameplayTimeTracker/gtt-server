@@ -2,6 +2,7 @@
 //! `PUT /api/v1/admin/users/{id}/quota` (ADR 0064).
 
 use super::{snapshots::file, uploads::data, *};
+use crate::api::storage::SNAPSHOT_ENTRY_QUOTA_BYTES;
 
 const ME: &str = "/api/v1/me/storage";
 const OVERVIEW: &str = "/api/v1/admin/storage";
@@ -78,14 +79,18 @@ db_test! {
         server.trash(snapshot).await;
         let reply = server.create(&tokens.access, &data(400, 3)).await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        // The blobs, plus the one entry of the trashed snapshot (ADR 0066 § M1).
+        let used = 350 + SNAPSHOT_ENTRY_QUOTA_BYTES;
         let reply = server.get(ME).session(&cookie).send().await;
-        assert_eq!(reply.json["used_bytes"], 350);
+        assert_eq!(reply.json["used_bytes"], used);
         assert_eq!(reply.json["reserved_bytes"], 400);
 
         // The numbers are the ones of the quota check, and the admin overview agrees.
         let admin = server.admin().await.1;
         let row = server.overview_row(&admin, alice).await;
-        assert_eq!((row["used_bytes"].clone(), row["reserved_bytes"].clone()), (json!(350), json!(400)));
+        assert_eq!((row["used_bytes"].clone(), row["reserved_bytes"].clone()), (json!(used), json!(400)));
+        let overview = server.get(OVERVIEW).session(&admin).send().await;
+        assert_eq!(overview.json["total_used_bytes"], used);
 
         // An expired open upload reserves nothing.
         server.expire_uploads().await;
@@ -192,8 +197,10 @@ db_test! {
         server.trash(ids[0]).await;
         let row = server.overview_row(&admin, alice).await;
         assert_eq!((row["snapshot_count"].clone(), row["trashed_snapshot_count"].clone()), (json!(2), json!(1)));
-        // The trash still holds its blobs.
-        assert_eq!(row["used_bytes"], 10);
+        // The trash still holds its blobs, and every entry of a live or trashed snapshot counts (ADR 0066 § M1).
+        assert_eq!(row["used_bytes"], 10 + 3 * SNAPSHOT_ENTRY_QUOTA_BYTES);
+        let reply = server.get(ME).bearer(&tokens.access).send().await;
+        assert_eq!(reply.json["used_bytes"], row["used_bytes"]);
     }
 }
 

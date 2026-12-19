@@ -3,7 +3,7 @@
 //! [ADR 0060]: ../../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //! [ADR 0061]: ../../../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 
-use std::{sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
@@ -20,9 +20,10 @@ use super::{Call, NoAssets, Reply, Server, config, hasher, pairing::Tokens, rout
 use crate::{
     AppState, LocalBlobStore,
     config::Redacted,
-    storage::read_all,
+    slots::Slots,
+    storage::{BlobRead, BoxFuture, StoredFile, VolumeSpace, read_all},
     testing::{db_test, state_with_config},
-    uploads::{ChunkSlots, EMPTY_SHA256},
+    uploads::EMPTY_SHA256,
 };
 
 const UPLOADS: &str = "/api/v1/uploads";
@@ -805,7 +806,7 @@ db_test! {
 db_test! {
     async fn a_chunk_without_a_free_slot_is_busy(pool: PgPool) {
         let state = state_with_config(pool, upload_config(), hasher(4), NoAssets)
-            .with_chunk_slots(ChunkSlots::new(3, 2, Duration::from_millis(50)));
+            .with_chunk_slots(Slots::new(3, 2, Duration::from_millis(50)));
         let server = Server { router: router_for(state.clone()), state };
         let (alice, tokens) = server.uploader("alice").await;
         let content = data(10, 1);
@@ -834,7 +835,7 @@ db_test! {
 }
 
 /// `n` slots of the replica, each held by another user.
-async fn slots_of_others(server: &Server, n: usize) -> Vec<crate::uploads::ChunkSlot> {
+async fn slots_of_others(server: &Server, n: usize) -> Vec<crate::slots::Slot> {
     let mut slots = Vec::new();
     for _ in 0..n {
         slots.push(
@@ -1015,5 +1016,250 @@ db_test! {
         assert_eq!(reply.json["details"], json!({ "hashes": "validation.sha256_invalid" }));
         // Not an upload route: no tus header.
         assert_eq!(header(&reply, "tus-resumable"), None);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The security review (ADR 0066): free space, ambiguous commits, uncancellable writes
+
+db_test! {
+    async fn the_free_space_check_counts_the_open_uploads_of_every_user(pool: PgPool) {
+        let mut config = upload_config();
+        config.min_free_bytes = 1;
+        let server = Server::with(pool, config, hasher(4));
+        let (_, alice) = server.uploader("alice").await;
+        let (bob, _) = server.uploader("bob").await;
+        let reply = server.create(&alice.access, &data(10, 1)).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+
+        // Bob's open upload still has to come and is larger than any volume: no room for Alice's next one.
+        let bobs = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO upload_sessions (id, user_id, expected_size, expected_sha256, received_size, hash_state,
+                                          status, expires_at, created_at)
+             VALUES ($1, $2, $3, repeat('b', 64), 0, '\\x00', 'open', now() + interval '1 hour', now())",
+        )
+        .bind(bobs)
+        .bind(bob)
+        .bind((1_i64 << 53) - 1)
+        .execute(server.pool())
+        .await
+        .unwrap();
+        let reply = server.create(&alice.access, &data(10, 2)).await;
+        reply.assert_error(StatusCode::SERVICE_UNAVAILABLE, "storage.disk_full");
+
+        // Only the bytes still to come count, and only of open uploads that have not expired.
+        sqlx::query("UPDATE upload_sessions SET received_size = expected_size - 1 WHERE id = $1")
+            .bind(bobs)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        let reply = server.create(&alice.access, &data(10, 2)).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        sqlx::query("UPDATE upload_sessions SET received_size = 0, expires_at = now() - interval '1 hour' WHERE id = $1")
+            .bind(bobs)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        let reply = server.create(&alice.access, &data(10, 3)).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+    }
+}
+
+db_test! {
+    async fn a_patch_at_offset_0_makes_a_missing_temp_file(pool: PgPool) {
+        // A create whose commit failed ambiguously keeps its temp file, but a row without a file must still work.
+        let server = Server::uploads(pool);
+        let (_, tokens) = server.uploader("alice").await;
+        let content = data(100, 1);
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+        assert!(server.state.blobs().delete_temp(upload.parse().unwrap()).await.unwrap());
+
+        let reply = server.chunk(&tokens.access, &upload, 0, &content).send().await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        let row = server.upload_row(&upload).await;
+        assert_eq!(row.status, "completed");
+        assert_eq!(server.blob_content(row.blob_id.unwrap()).await, content);
+    }
+}
+
+db_test! {
+    async fn a_patch_past_offset_0_without_a_temp_file_is_an_error(pool: PgPool) {
+        let server = Server::uploads(pool);
+        let (_, tokens) = server.uploader("alice").await;
+        let content = data(100, 1);
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+        let reply = server.chunk(&tokens.access, &upload, 0, &content[..50]).send().await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        assert!(server.state.blobs().delete_temp(upload.parse().unwrap()).await.unwrap());
+
+        let reply = tokio::time::timeout(
+            Duration::from_secs(10),
+            server.chunk(&tokens.access, &upload, 50, &content[50..]).send(),
+        )
+        .await
+        .expect("an answer, not a hang");
+        reply.assert_error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        let row = server.upload_row(&upload).await;
+        assert_eq!((row.status.as_str(), row.received_size), ("open", 50));
+        assert!(server.temp_files().await.is_empty(), "nothing is made at a later offset");
+    }
+}
+
+impl Server {
+    /// Makes the open upload look as if every byte of `content` had arrived (the stored offset and hash state), with
+    /// the temp file holding `on_disk`: the state a stale write leaves when it cuts the file after a later chunk.
+    async fn fake_received(&self, upload: &str, content: &[u8], on_disk: &[u8]) {
+        let state =
+            crate::uploads::update_hash_state(&crate::uploads::new_hash_state(), content).unwrap();
+        sqlx::query(
+            "UPDATE upload_sessions SET received_size = $2, hash_state = $3 WHERE id = $1::uuid",
+        )
+        .bind(upload)
+        .bind(content.len() as i64)
+        .bind(state)
+        .execute(self.pool())
+        .await
+        .unwrap();
+        let id: Uuid = upload.parse().unwrap();
+        self.state.blobs().delete_temp(id).await.unwrap();
+        self.state
+            .blobs()
+            .write_temp(id, 0, bytes::Bytes::copy_from_slice(on_disk))
+            .await
+            .unwrap();
+    }
+}
+
+db_test! {
+    async fn completion_fails_an_upload_whose_temp_file_has_the_wrong_length(pool: PgPool) {
+        let server = Server::uploads(pool);
+        let (_, tokens) = server.uploader("alice").await;
+        let content = data(100, 1);
+
+        // Cut short behind the server's back: the hash state is right, the file is not.
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+        server.chunk(&tokens.access, &upload, 0, &content[..50]).send().await;
+        server.fake_received(&upload, &content, &content[..60]).await;
+        let reply = server.complete_call(&tokens.access, &upload).send().await;
+        reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "uploads.hash_mismatch");
+        assert_eq!(server.upload_row(&upload).await.status, "failed");
+        assert!(server.temp_files().await.is_empty());
+        assert_eq!(server.count("SELECT count(*) FROM blobs").await, 0);
+
+        // Longer is wrong too; the right length completes.
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+        let mut longer = content.clone();
+        longer.push(0);
+        server.fake_received(&upload, &content, &longer).await;
+        let reply = server.complete_call(&tokens.access, &upload).send().await;
+        reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "uploads.hash_mismatch");
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+        server.fake_received(&upload, &content, &content).await;
+        let reply = server.complete_call(&tokens.access, &upload).send().await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        assert_eq!(server.upload_row(&upload).await.status, "completed");
+    }
+}
+
+/// A blob store whose temp writes take `delay`: a request can be dropped in the middle of one.
+struct SlowWrites {
+    inner: LocalBlobStore,
+    delay: Duration,
+}
+
+impl crate::BlobStore for SlowWrites {
+    fn create_temp(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<()>> {
+        self.inner.create_temp(upload_id)
+    }
+
+    fn write_temp(
+        &self,
+        upload_id: Uuid,
+        offset: u64,
+        bytes: bytes::Bytes,
+    ) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            self.inner.write_temp(upload_id, offset, bytes).await
+        })
+    }
+
+    fn temp_len(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<u64>> {
+        self.inner.temp_len(upload_id)
+    }
+
+    fn read_temp(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<Vec<u8>>> {
+        self.inner.read_temp(upload_id)
+    }
+
+    fn promote(&self, upload_id: Uuid, storage_key: Uuid) -> BoxFuture<'_, io::Result<()>> {
+        self.inner.promote(upload_id, storage_key)
+    }
+
+    fn open_blob(
+        &self,
+        storage_key: Uuid,
+        start: u64,
+        len: Option<u64>,
+    ) -> BoxFuture<'_, io::Result<BlobRead>> {
+        self.inner.open_blob(storage_key, start, len)
+    }
+
+    fn delete_blob(&self, storage_key: Uuid) -> BoxFuture<'_, io::Result<bool>> {
+        self.inner.delete_blob(storage_key)
+    }
+
+    fn delete_temp(&self, upload_id: Uuid) -> BoxFuture<'_, io::Result<bool>> {
+        self.inner.delete_temp(upload_id)
+    }
+
+    fn list_blobs(&self) -> BoxFuture<'_, io::Result<Vec<StoredFile>>> {
+        self.inner.list_blobs()
+    }
+
+    fn list_temps(&self) -> BoxFuture<'_, io::Result<Vec<StoredFile>>> {
+        self.inner.list_temps()
+    }
+
+    fn space(&self) -> BoxFuture<'_, io::Result<VolumeSpace>> {
+        self.inner.space()
+    }
+}
+
+db_test! {
+    async fn a_dropped_patch_still_finishes_its_locked_write(pool: PgPool) {
+        let inner = LocalBlobStore::temp();
+        let mut config = upload_config();
+        config.data_dir = inner.data_dir().to_owned();
+        let blobs = SlowWrites { inner, delay: Duration::from_millis(500) };
+        let state = AppState::new(pool, config, hasher(4), NoAssets, Arc::new(blobs));
+        let server = Server { router: router_for(state.clone()), state };
+        let (_, tokens) = server.uploader("alice").await;
+        let content = data(100, 1);
+        let upload = upload_id(&server.create(&tokens.access, &content).await);
+
+        // The request goes away while its chunk is being written (the 30 s limit, or a disconnect).
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(100),
+            server.chunk(&tokens.access, &upload, 0, &content[..50]).send(),
+        )
+        .await;
+        assert!(dropped.is_err(), "the request was dropped mid-write");
+        // The spawned task keeps the row lock to its end: the write, the hash state and the commit all happen.
+        let start = std::time::Instant::now();
+        loop {
+            if server.upload_row(&upload).await.received_size == 50 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "the write did not finish");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(server.state.blobs().read_temp(upload.parse().unwrap()).await.unwrap(), &content[..50]);
+        let reply = server.chunk(&tokens.access, &upload, 50, &content[50..]).send().await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        let row = server.upload_row(&upload).await;
+        assert_eq!(row.status, "completed");
+        assert_eq!(server.blob_content(row.blob_id.unwrap()).await, content);
     }
 }
