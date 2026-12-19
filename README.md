@@ -12,6 +12,7 @@ shipped as one Docker image: a Rust server (axum, Postgres 17) with its Vue 3 we
 > `docker/Dockerfile`.
 
 - Run it: the [operator guide](docs/guides/cloud-operator.md).
+- The plan: [ROADMAP.md](ROADMAP.md).
 - The design: [docs/architecture/cloud.md](docs/architecture/cloud.md). The docs and the Claude skills are the same
   in all three repositories ([ADR 0057](docs/decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)).
 
