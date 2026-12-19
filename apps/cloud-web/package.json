@@ -3,13 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite --configLoader runner",
+    "build": "vue-tsc --noEmit && vite build --configLoader runner",
     "typecheck": "vue-tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --configLoader runner --passWithNoTests"
   },
   "dependencies": {
-    "@gtt/ui": "workspace:*",
+    "@gtt/ui": "github:PeterKelemen2/GameplayTimeTracker#f7e45d3a60ff6a1a56258b10d14631440a73f81d&path:packages/ui",
     "vue": "3.5.47"
   },
   "devDependencies": {

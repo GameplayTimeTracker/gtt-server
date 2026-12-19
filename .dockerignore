@@ -5,13 +5,11 @@
 # it here.
 *
 
-# The Cargo workspace. It includes the Tauri crate: Cargo reads every member's manifest, although
-# `-p cloud-server` builds only the server and its dependencies.
+# The Cargo workspace.
 !Cargo.toml
 !Cargo.lock
 !crates
 !apps
-!packages
 
 # The pnpm workspace, for the web UI.
 !package.json

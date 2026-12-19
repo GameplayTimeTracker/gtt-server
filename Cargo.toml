@@ -1,0 +1,102 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+# GTT Cloud has its own version line, from 1.0.0 (ADR 0054).
+version = "1.0.0"
+publish = false
+
+[workspace.dependencies]
+# The wire types and the SteamGridDB client, shared with the desktop (ADR 0054): gtt-common, pinned by tag.
+# To work on them next to this repository, put a `[patch."https://github.com/PeterKelemen2/gtt-common"]` table
+# with `path` dependencies in a local, uncommitted `.cargo/config.toml`.
+protocol = { git = "https://github.com/PeterKelemen2/gtt-common", tag = "v0.1.0" }
+sgdb = { git = "https://github.com/PeterKelemen2/gtt-common", tag = "v0.1.0" }
+
+# The TypeScript bindings of the web UI (crates/cloud-server/src/bindings.rs). The serde-aware export format of
+# specta; keep the versions in step with specta below and with the desktop.
+specta-typescript = "0.0.16"
+specta-serde = "0.0.16"
+specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1"] }
+
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = "0.7.1"
+# The server's accept loop (ADR 0042): HTTP/1 and HTTP/2 on one port, with timers for the header read timeout and
+# the HTTP/2 keep-alive, and a graceful shutdown. Already in the tree through axum.
+hyper-util = "0.1.22"
+# The `Body` trait, for a test body that sends its bytes slowly. Already in the tree through axum.
+http-body = "1.1.0"
+# `Limited`: the body size limit per route (ADR 0039, 0047). Already in the tree through axum.
+http-body-util = "0.1.5"
+rust-embed = { version = "8.14", features = ["mime-guess"] }
+# GTT_PUBLIC_URL, parsed and checked as an http(s) origin. Already in the tree through reqwest.
+url = "2.5.9"
+# The IPs and CIDRs of GTT_TRUSTED_PROXIES (ADR 0039). Already in the tree through reqwest.
+ipnet = "2.12.3"
+# Password hashing (ADR 0037): Argon2id, PHC strings. Default features: `getrandom` makes the salts.
+argon2 = "0.6.0"
+# Constant-time comparison of session token hashes (ADR 0038).
+subtle = "2.6.1"
+# Session, setup and invite tokens: random bytes, base64url without padding.
+getrandom = "0.4.4"
+base64 = "0.22.1"
+hex = "0.4.3"
+# The login, setup and registration rate limits (ADR 0039): keyed GCRA limiters. No default features: the keyed
+# state is a mutex'd HashMap (no `dashmap`), the clock is the server's own (no `quanta`), and nothing waits with
+# jitter (no `jitter`).
+governor = { version = "0.10.4", default-features = false, features = ["std"] }
+# NFKC for usernames (ADR 0037), the same form as the database's `normalize(username, NFKC)`.
+unicode-normalization = "0.1.26"
+# The general category of a character: display names refuse format characters (Cf: bidi controls, zero-width
+# characters), ADR 0042. Already in the tree through sqlx.
+unicode-properties = { version = "0.1.5", default-features = false, features = [
+  "general-category",
+] }
+# `timestamptz` values, written as RFC 3339 in the API.
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
+
+# Database access. cloud-server adds `postgres` and `time`.
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "runtime-tokio",
+  "uuid",
+  "migrate",
+  "macros",
+  "derive",
+] }
+uuid = { version = "1.29", features = ["v7", "v4", "serde"] }
+tempfile = "3"
+# Time zones for the daily stats (ADR 0022, 0048). cloud-server adds `tzdb-bundle-always`.
+jiff = { version = "1.0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+  "tzdb-bundle-platform",
+] }
+
+# The refresh retry grace of the cloud server (ADR 0043): HKDF-SHA256 derives the key from the old refresh secret, and
+# ChaCha20-Poly1305 encrypts the new token pair. RustCrypto, on the same `digest` 0.11 as `sha2` above (hkdf is
+# already in the tree through sqlx-postgres). No default features beyond the cipher's own `alloc`.
+hkdf = "0.13.0"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+# Token hashes.
+sha2 = "0.11.3"
+
+# Shared
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+# Later code may `#[allow(unsafe_code)]` locally for FFI.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

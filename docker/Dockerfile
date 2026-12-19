@@ -15,10 +15,10 @@ WORKDIR /src
 
 # The manifests first, so the install layer stays cached until a dependency changes. The lock file
 # lists every workspace package, so all of their manifests must be here (--frozen-lockfile).
+# @gtt/ui is a git dependency on the desktop repository (ADR 0054): pnpm downloads that commit's
+# tarball from GitHub, so this step needs network access, as the npm registry does.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/cloud-web/package.json apps/cloud-web/
-COPY apps/desktop/package.json apps/desktop/
-COPY packages/ui/package.json packages/ui/
 
 # Node 25 and later do not ship corepack, so npm installs the pnpm version that "packageManager" in
 # package.json names (for example pnpm@12.28.0). One place decides the version.
@@ -26,7 +26,6 @@ RUN npm install --global "$(node -p "require('./package.json').packageManager")"
  && pnpm install --frozen-lockfile --filter '@gtt/cloud-web...'
 
 COPY tsconfig.base.json ./
-COPY packages/ui packages/ui
 COPY apps/cloud-web apps/cloud-web
 RUN pnpm --filter @gtt/cloud-web build
 
@@ -36,17 +35,15 @@ RUN pnpm --filter @gtt/cloud-web build
 FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS server
 WORKDIR /src
 
-# The whole workspace, because Cargo reads the manifest of every member. The Tauri crate is not
-# built: `-p cloud-server` compiles only the server and its dependencies, so no webkit or GTK
-# packages are needed.
+# The whole workspace. protocol and sgdb are git dependencies on gtt-common (ADR 0054), pinned in
+# Cargo.lock; Cargo fetches them into the git cache mount below.
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-COPY apps/desktop/src-tauri apps/desktop/src-tauri
 
 # rust-embed puts these files into the binary at compile time (crates/cloud-server/src/assets.rs).
 COPY --from=web /src/apps/cloud-web/dist apps/cloud-web/dist
 
-# A smaller binary: no symbols. Set here, so the profile of the desktop build does not change.
+# A smaller binary: no symbols. Set here, so a local release build keeps its symbols.
 ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 
 # The registry and the target folder are cache mounts: they live outside the image, so a source
@@ -65,7 +62,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57
 
 LABEL org.opencontainers.image.title="GTT Cloud" \
       org.opencontainers.image.description="The self-hosted cloud server of Gameplay Time Tracker, with its web UI" \
-      org.opencontainers.image.source="https://github.com/PeterKelemen2/GameplayTimeTracker" \
+      org.opencontainers.image.source="https://github.com/PeterKelemen2/gtt-server" \
       org.opencontainers.image.licenses="GPL-3.0-only"
 
 # Owned by root, not writable by the server: a bug cannot replace its own binary.
