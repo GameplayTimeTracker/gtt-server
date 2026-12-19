@@ -4,6 +4,7 @@
 
 mod admin;
 mod devices;
+mod downloads;
 mod games;
 mod gc;
 mod hardening;
@@ -303,6 +304,18 @@ impl Call {
     }
 
     async fn send(self) -> Reply {
+        let response = self.send_raw().await;
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, usize::MAX).await.unwrap();
+        Reply {
+            status: parts.status,
+            headers: parts.headers,
+            json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    /// Sends the request; the response as it is, with its body not read yet.
+    async fn send_raw(self) -> axum::response::Response {
         let mut request = Request::builder()
             .method(self.method)
             .uri(&self.uri)
@@ -337,18 +350,10 @@ impl Call {
             }
             (None, None) => Body::empty(),
         };
-        let response = self
-            .router
+        self.router
             .oneshot(request.body(body).unwrap())
             .await
-            .unwrap();
-        let (parts, body) = response.into_parts();
-        let bytes = to_bytes(body, usize::MAX).await.unwrap();
-        Reply {
-            status: parts.status,
-            headers: parts.headers,
-            json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        }
+            .unwrap()
     }
 }
 

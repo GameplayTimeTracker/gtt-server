@@ -51,6 +51,8 @@ pub enum ErrorCode {
     TooLarge,
     #[serde(rename = "request.timeout")]
     Timeout,
+    #[serde(rename = "request.range_not_satisfiable")]
+    RangeNotSatisfiable,
     #[serde(rename = "validation.failed")]
     ValidationFailed,
     #[serde(rename = "setup.invalid_token")]
@@ -139,6 +141,7 @@ impl ErrorCode {
             Self::CsrfRejected => codes::CSRF_REJECTED,
             Self::TooLarge => codes::REQUEST_TOO_LARGE,
             Self::Timeout => codes::REQUEST_TIMEOUT,
+            Self::RangeNotSatisfiable => codes::REQUEST_RANGE_NOT_SATISFIABLE,
             Self::ValidationFailed => codes::VALIDATION_FAILED,
             Self::SetupInvalidToken => codes::SETUP_INVALID_TOKEN,
             Self::SetupAlreadyDone => codes::SETUP_ALREADY_DONE,
@@ -270,6 +273,11 @@ pub enum ApiError {
     /// [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
     #[error("the request took too long")]
     Timeout,
+    /// A `Range` that does not fit the blob ([ADR 0063]). `416`, with `Content-Range: bytes */<size>`.
+    ///
+    /// [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+    #[error("the range does not fit the file")]
+    RangeNotSatisfiable { size: u64 },
     #[error("some fields are not valid")]
     Validation(FieldErrors),
     #[error("the setup token is not valid")]
@@ -424,6 +432,7 @@ impl ApiError {
             Self::UploadsContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UploadsTusVersion => StatusCode::PRECONDITION_FAILED,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
+            Self::RangeNotSatisfiable { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::Validation(_)
             | Self::GamesSgdbUnknown
             | Self::GamesOffsetOutOfRange
@@ -459,6 +468,7 @@ impl ApiError {
             Self::CsrfRejected => ErrorCode::CsrfRejected,
             Self::TooLarge => ErrorCode::TooLarge,
             Self::Timeout => ErrorCode::Timeout,
+            Self::RangeNotSatisfiable { .. } => ErrorCode::RangeNotSatisfiable,
             Self::Validation(_) => ErrorCode::ValidationFailed,
             Self::SetupInvalidToken => ErrorCode::SetupInvalidToken,
             Self::SetupAlreadyDone => ErrorCode::SetupAlreadyDone,
@@ -595,6 +605,11 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert(UPLOAD_OFFSET_HEADER, HeaderValue::from(offset));
         }
+        if let Self::RangeNotSatisfiable { size } = self
+            && let Ok(value) = HeaderValue::try_from(format!("bytes */{size}"))
+        {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
         response
     }
 }
@@ -636,6 +651,7 @@ mod tests {
             ErrorCode::CsrfRejected,
             ErrorCode::TooLarge,
             ErrorCode::Timeout,
+            ErrorCode::RangeNotSatisfiable,
             ErrorCode::ValidationFailed,
             ErrorCode::SetupInvalidToken,
             ErrorCode::SetupAlreadyDone,
@@ -880,6 +896,17 @@ mod tests {
             json["details"],
             serde_json::json!({ "quota_bytes": 100, "used_bytes": 60, "reserved_bytes": 30 })
         );
+
+        let response = ApiError::RangeNotSatisfiable { size: 1234 }.into_response();
+        assert_eq!(
+            response.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes */1234"
+        );
+        let (status, retry, json) = body_of(ApiError::RangeNotSatisfiable { size: 1234 }).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(retry, None);
+        assert_eq!(json["code"], "request.range_not_satisfiable");
+        assert!(json.get("details").is_none());
 
         let hash = protocol::Sha256::parse(&"e".repeat(64)).unwrap();
         let (status, _, json) = body_of(ApiError::SnapshotsMissingBlobs(MissingBlobsDetails {

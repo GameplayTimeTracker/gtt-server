@@ -28,7 +28,8 @@ tower-http = "0.7.1"
 # The server's accept loop (ADR 0042): HTTP/1 and HTTP/2 on one port, with timers for the header read timeout and
 # the HTTP/2 keep-alive, and a graceful shutdown. Already in the tree through axum.
 hyper-util = "0.1.22"
-# The `Body` trait, for a test body that sends its bytes slowly. Already in the tree through axum.
+# The `Body` trait: the download bodies (crate::downloads), and a test body that sends its bytes slowly. Already in the
+# tree through axum.
 http-body = "1.1.0"
 # `Limited`: the body size limit per route (ADR 0039, 0047). Already in the tree through axum.
 http-body-util = "0.1.5"
@@ -61,6 +62,11 @@ bytes = "1.12.2"
 # The free and total space of the data volume (`statvfs`) for the blob store and the disk-full check (ADR 0061),
 # without unsafe code. The `fs` feature only. Already in the lock file through tempfile (a dev-dependency).
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+# The CRC-32 of each file in the snapshot archive (ADR 0063, crate::downloads::archive). Already in the lock file
+# through zip (a dev-dependency).
+crc32fast = "1.5.6"
+# Reads the archives back in the download tests. No default features: the archive is stored, not compressed.
+zip = { version = "9.7.3", default-features = false }
 # `timestamptz` values, written as RFC 3339 in the API.
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
 

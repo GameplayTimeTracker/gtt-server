@@ -1,14 +1,17 @@
 //! The security headers and the body size limit of [ADR 0039] ([cloud.md § Security headers and request limits]).
 //!
 //! - [`finish_response`] runs on every response, from the outermost middleware ([`crate::request_context::layer`]),
-//!   so it also covers the 404, 405, 408, 413 and 429 answers that no handler wrote. It adds the CSP, `nosniff`,
-//!   `Referrer-Policy`, HSTS over TLS, `Cache-Control: no-store` under `/api/`, and turns a plain-text 413 or 408
-//!   into the JSON error shape. No route sends CORS headers, and nothing here adds them.
+//!   so it also covers the 404, 405, 408, 413 and 429 answers that no handler wrote. It adds the CSP (unless the
+//!   handler set one: the downloads, [ADR 0063]), `nosniff`, `Referrer-Policy`, HSTS over TLS,
+//!   `Cache-Control: no-store` under `/api/`, and turns a plain-text 413 or 408 into the JSON error shape. No route
+//!   sends CORS headers, and nothing here adds them.
 //! - [`BODY_LIMIT`] is the body size limit of every route, [`REQUEST_BODY_TIMEOUT`] and [`REQUEST_TIMEOUT`] the
-//!   request timeouts of [ADR 0042]: see [`crate::app`] for the layers.
+//!   request timeouts of [ADR 0042]: see [`crate::app`] for the layers. [`DOWNLOAD_STALL_TIMEOUT`] is the stall
+//!   timeout of a download body ([ADR 0063]).
 //!
 //! [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 //! [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
+//! [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
 //! [cloud.md § Security headers and request limits]: ../../../docs/architecture/cloud.md#security-headers-and-request-limits
 
 use std::time::Duration;
@@ -184,19 +187,35 @@ pub const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// legitimate wait of an M5 request is the per-email login delay (5 s), a pooled connection (5 s) and a hashing slot.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The longest wait for a download client to take the next part of the body ([ADR 0060] § Timeouts). The download
+/// routes produce their body through a bounded channel ([`crate::downloads`]); when one send waits this long, the
+/// producer stops and the response ends with an error. [`REQUEST_TIMEOUT`] covers only the work up to the response
+/// head.
+///
+/// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+pub const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The site's CSP. A response whose handler set its own CSP keeps it ([`finish_response`]).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; object-src 'none'; \
      base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
 
 /// Adds the security headers to a response. `tls` is the request's TLS status, `is_api` is true for a path under `/api`
 /// ([`crate::web::is_api_path`]).
+///
+/// A CSP that the handler set stays as it is: the downloads send `Content-Security-Policy: sandbox` ([ADR 0063]),
+/// which the site's policy must not replace. Every other response gets [`CONTENT_SECURITY_POLICY`].
+///
+/// [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
 pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response {
     let mut response = plain_errors_as_json(response);
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        );
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -338,6 +357,30 @@ mod tests {
             body_limit_for(&Method::POST, "/api/v1/blobs%3acheck"),
             BODY_LIMIT
         );
+    }
+
+    #[test]
+    fn a_csp_that_the_handler_set_is_kept_and_any_other_response_gets_the_sites() {
+        let csp = |response: Response| -> Vec<String> {
+            response
+                .headers()
+                .get_all(header::CONTENT_SECURITY_POLICY)
+                .iter()
+                .map(|value| value.to_str().unwrap().to_owned())
+                .collect()
+        };
+        let plain = finish_response(StatusCode::OK.into_response(), false, true);
+        assert_eq!(csp(plain), [CONTENT_SECURITY_POLICY]);
+        let download = finish_response(
+            ([(header::CONTENT_SECURITY_POLICY, "sandbox")], "file").into_response(),
+            false,
+            true,
+        );
+        assert_eq!(
+            download.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(csp(download), ["sandbox"]);
     }
 
     #[test]

@@ -57,6 +57,8 @@
 //! | `GET /api/v1/snapshots/trash`                  | session                          | [`snapshots::trash`]        |
 //! | `GET /api/v1/user-games/{id}/retention`        | session                          | [`retention::get`]          |
 //! | `PUT /api/v1/user-games/{id}/retention`        | session                          | [`retention::put`]          |
+//! | `GET /api/v1/snapshots/{id}/archive`           | session or bearer, `can_download`| [`downloads::archive`]      |
+//! | `GET /api/v1/blobs/{id}`                       | session or bearer, `can_download`| [`downloads::blob`]         |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -69,6 +71,7 @@
 pub mod admin;
 pub mod auth;
 pub mod devices;
+pub mod downloads;
 pub mod games;
 pub mod me;
 pub mod oauth;
@@ -232,6 +235,9 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(hardening::SNAPSHOT_COMMIT_LIMIT))
                 .get(snapshots::list),
         )
+        // The downloads (ADR 0063).
+        .route("/api/v1/snapshots/{id}/archive", get(downloads::archive))
+        .route("/api/v1/blobs/{id}", get(downloads::blob))
         .route_layer(middleware::from_fn_with_state(
             state,
             csrf::require_allowing_bearer,

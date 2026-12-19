@@ -29,7 +29,7 @@ const UPLOADS: &str = "/api/v1/uploads";
 const CHECK: &str = "/api/v1/blobs:check";
 
 /// The test config, with no free space needed: the test machine's temp folder may have less than 2 GiB.
-fn upload_config() -> crate::Config {
+pub(super) fn upload_config() -> crate::Config {
     let mut config = config();
     config.min_free_bytes = 0;
     config

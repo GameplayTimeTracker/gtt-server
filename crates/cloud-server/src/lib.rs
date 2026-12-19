@@ -13,6 +13,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod devices;
+pub mod downloads;
 pub mod error;
 pub mod games;
 pub mod gc;
@@ -69,6 +70,8 @@ pub struct AppState {
     blobs: Arc<dyn BlobStore>,
     /// The chunk slots of this replica ([`uploads::ChunkSlots`]).
     chunk_slots: Arc<uploads::ChunkSlots>,
+    /// The archive download slots of this replica ([`downloads::DownloadSlots`]).
+    download_slots: Arc<downloads::DownloadSlots>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
@@ -95,6 +98,7 @@ impl AppState {
             assets: Arc::new(assets),
             blobs,
             chunk_slots: Arc::default(),
+            download_slots: Arc::default(),
             sgdb: None,
             proxy_warning_sent: Arc::default(),
         }
@@ -163,6 +167,18 @@ impl AppState {
     /// The chunk slots of this replica.
     pub fn chunk_slots(&self) -> &uploads::ChunkSlots {
         &self.chunk_slots
+    }
+
+    /// Replaces the archive download slots, for tests that change the limit.
+    #[cfg(test)]
+    pub(crate) fn with_download_slots(mut self, slots: downloads::DownloadSlots) -> Self {
+        self.download_slots = Arc::new(slots);
+        self
+    }
+
+    /// The archive download slots of this replica.
+    pub fn download_slots(&self) -> &downloads::DownloadSlots {
+        &self.download_slots
     }
 
     pub fn limits(&self) -> &Limits {
