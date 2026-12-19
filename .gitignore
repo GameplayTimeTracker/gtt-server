@@ -2,7 +2,7 @@
 target/
 
 # Node / Vite
-node_modules/
+node_modules
 dist/
 *.local
 .vite/
