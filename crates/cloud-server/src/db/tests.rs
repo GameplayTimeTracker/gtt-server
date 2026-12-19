@@ -386,3 +386,331 @@ db_test! {
         sqlx::query(external).bind(game).bind("sgdb").bind("5254").execute(&pool).await.unwrap();
     }
 }
+
+/// The SQLSTATE of a failed statement, or a panic if it succeeded.
+fn sqlstate<T: std::fmt::Debug>(result: Result<T, sqlx::Error>, what: &str) -> String {
+    let error = result.expect_err(what);
+    let db_error = error
+        .as_database_error()
+        .unwrap_or_else(|| panic!("{what}: not a database error: {error}"));
+    db_error
+        .code()
+        .unwrap_or_else(|| panic!("{what}: no SQLSTATE: {error}"))
+        .into_owned()
+}
+
+const CHECK_VIOLATION: &str = "23514";
+const FOREIGN_KEY_VIOLATION: &str = "23503";
+const UNIQUE_VIOLATION: &str = "23505";
+
+/// A lower-case hex SHA-256 made from one digit.
+fn hash(digit: char) -> String {
+    std::iter::repeat_n(digit, 64).collect()
+}
+
+/// A user with a device and a user game, for the S1 tests.
+async fn user_device_game(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
+    let user = insert_user(pool, "a@example.com", "alice").await.unwrap();
+    let device = Uuid::now_v7();
+    sqlx::query("INSERT INTO devices (id, user_id, name, created_at) VALUES ($1, $2, 'PC', now())")
+        .bind(device)
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    let user_game = Uuid::now_v7();
+    sqlx::query("INSERT INTO user_games (id, user_id, display_name, created_at) VALUES ($1, $2, 'Game', now())")
+        .bind(user_game)
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    (user, device, user_game)
+}
+
+async fn insert_blob(pool: &PgPool, user: Uuid, sha256: &str) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO blobs (id, user_id, sha256, size, storage_key, created_at)
+         VALUES ($1, $2, $3, 10, gen_random_uuid(), now())",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(sha256)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_snapshot(
+    pool: &PgPool,
+    (user, device, user_game): (Uuid, Uuid, Uuid),
+    trigger: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO save_snapshots
+             (id, user_id, user_game_id, device_id, client_snapshot_id, trigger, file_count, total_size,
+              client_created_at, created_at)
+         VALUES ($1, $2, $3, $4, gen_random_uuid(), $5, 1, 10, now(), now())",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(user_game)
+    .bind(device)
+    .bind(trigger)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_entry(
+    pool: &PgPool,
+    snapshot: Uuid,
+    path: &str,
+    blob: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO save_snapshot_entries (snapshot_id, path, blob_id, mtime) VALUES ($1, $2, $3, now())")
+        .bind(snapshot)
+        .bind(path)
+        .bind(blob)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
+db_test! {
+    migrations = false;
+    /// The S1 migration on a database with M5 and M6 data: a missing quota becomes 10 GiB, an explicit one stays
+    /// (ADR 0061). The other DB tests run every migration on an empty database.
+    async fn s1_migration_gives_users_without_a_quota_10_gib(pool: PgPool) {
+        MIGRATOR.run_to(2, &pool).await.unwrap();
+        let (unlimited, device, user_game) = user_device_game(&pool).await;
+        sqlx::query(
+            "INSERT INTO game_sessions
+                 (id, user_id, user_game_id, device_id, local_session_id, started_at, ended_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, $3, gen_random_uuid(), now() - interval '1 hour', now(), now())",
+        )
+        .bind(unlimited)
+        .bind(user_game)
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut explicit = Vec::new();
+        for (n, quota) in [0_i64, 5 << 30, 20 << 30].into_iter().enumerate() {
+            let user = insert_user(&pool, &format!("q{n}@example.com"), &format!("quota{n}")).await.unwrap();
+            sqlx::query("UPDATE users SET storage_quota_bytes = $1 WHERE id = $2")
+                .bind(quota)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+            explicit.push((user, quota));
+        }
+
+        MIGRATOR.run(&pool).await.unwrap();
+
+        let quota_of = async |user: Uuid| -> Option<i64> {
+            sqlx::query_scalar("SELECT storage_quota_bytes FROM users WHERE id = $1")
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(quota_of(unlimited).await, Some(10_737_418_240));
+        for (user, quota) in explicit {
+            assert_eq!(quota_of(user).await, Some(quota));
+        }
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM game_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 1);
+    }
+}
+
+db_test! {
+    /// The S1 tables refuse rows that the server's own checks would never write.
+    async fn s1_check_constraints_refuse_bad_rows(pool: PgPool) {
+        let ids @ (user, device, user_game) = user_device_game(&pool).await;
+
+        // Blobs: a lower-case hex hash, one blob per hash and user, a size not below 0.
+        let blob = insert_blob(&pool, user, &hash('a')).await.unwrap();
+        for bad in [hash('A'), "a".repeat(63), format!("{}g", "a".repeat(63))] {
+            assert_eq!(sqlstate(insert_blob(&pool, user, &bad).await, &bad), CHECK_VIOLATION, "{bad}");
+        }
+        let duplicate = insert_blob(&pool, user, &hash('a')).await;
+        assert_eq!(unique_violation(duplicate), "blobs_user_id_sha256_key");
+        let other = insert_user(&pool, "b@example.com", "bob").await.unwrap();
+        insert_blob(&pool, other, &hash('a')).await.unwrap();
+        let negative = sqlx::query(
+            "INSERT INTO blobs (id, user_id, sha256, size, storage_key, created_at)
+             VALUES (gen_random_uuid(), $1, $2, -1, gen_random_uuid(), now())",
+        )
+        .bind(user)
+        .bind(hash('b'))
+        .execute(&pool)
+        .await;
+        assert_eq!(sqlstate(negative, "size -1"), CHECK_VIOLATION);
+
+        // Snapshots: the trigger values, the earliest time, sizes, and a device snapshot has its idempotency key.
+        for trigger in ["auto", "manual", "pre_restore", "cloud_restore"] {
+            insert_snapshot(&pool, ids, trigger).await.unwrap();
+        }
+        assert_eq!(sqlstate(insert_snapshot(&pool, ids, "restore").await, "restore"), CHECK_VIOLATION);
+        let snapshot = "INSERT INTO save_snapshots
+                (id, user_id, user_game_id, device_id, client_snapshot_id, trigger, file_count, total_size,
+                 client_created_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, 'auto', $5, $6, $7::timestamptz, now())";
+        let key = Some(Uuid::now_v7());
+        for (device, key, files, size, created) in [
+            (Some(device), key, -1, 0_i64, "2026-01-01T00:00:00Z"),
+            (Some(device), key, 0, -1, "2026-01-01T00:00:00Z"),
+            (Some(device), key, 0, 0, "1999-12-31T23:59:59Z"),
+            (Some(device), None, 0, 0, "2026-01-01T00:00:00Z"),
+        ] {
+            let result = sqlx::query(snapshot)
+                .bind(user).bind(user_game).bind(device).bind(key).bind(files).bind(size).bind(created)
+                .execute(&pool)
+                .await;
+            assert_eq!(sqlstate(result, created), CHECK_VIOLATION, "{device:?} {key:?} {files} {size} {created}");
+        }
+        // An empty snapshot from 2000-01-01 is fine; the same key again on the same device is not.
+        let insert = async |device: Option<Uuid>, key: Option<Uuid>| {
+            sqlx::query(snapshot)
+                .bind(user).bind(user_game).bind(device).bind(key).bind(0).bind(0_i64).bind("2000-01-01T00:00:00Z")
+                .execute(&pool)
+                .await
+        };
+        insert(Some(device), key).await.unwrap();
+        assert_eq!(sqlstate(insert(Some(device), key).await, "the same key"), UNIQUE_VIOLATION);
+        // Without a device (made on the server), the key is optional.
+        insert(None, None).await.unwrap();
+
+        // Entries: a path of 1 to 1 024 bytes, counted in bytes, not characters.
+        let snapshot = insert_snapshot(&pool, ids, "manual").await.unwrap();
+        for path in ["a".to_owned(), "a".repeat(1024), format!("{}é", "a".repeat(1022))] {
+            insert_entry(&pool, snapshot, &path, blob).await.unwrap();
+        }
+        for path in [String::new(), "a".repeat(1025), format!("{}é", "a".repeat(1023))] {
+            let result = insert_entry(&pool, snapshot, &path, blob).await;
+            assert_eq!(sqlstate(result, "path"), CHECK_VIOLATION, "{} bytes", path.len());
+        }
+        let result = insert_entry(&pool, snapshot, "a", blob).await;
+        assert_eq!(sqlstate(result, "the same path"), UNIQUE_VIOLATION);
+        let result = insert_entry(&pool, snapshot, "b", Uuid::now_v7()).await;
+        assert_eq!(sqlstate(result, "a missing blob"), FOREIGN_KEY_VIOLATION);
+
+        // Uploads: the status values, a lower-case hex hash, 0 <= received_size <= expected_size, and a completed
+        // upload has its blob.
+        let upload = "INSERT INTO upload_sessions
+                (id, user_id, device_id, expected_size, expected_sha256, received_size, hash_state, status, blob_id,
+                 expires_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, '\\x00', $6, $7, now() + interval '24 hours', now())";
+        let none = None::<Uuid>;
+        for (expected, sha256, received, status, blob_id) in [
+            (10_i64, hash('c'), 11_i64, "open", none),
+            (10, hash('c'), -1, "open", none),
+            (-1, hash('c'), 0, "open", none),
+            (10, hash('C'), 0, "open", none),
+            (10, hash('c'), 0, "paused", none),
+            (10, hash('c'), 10, "completed", none),
+        ] {
+            let result = sqlx::query(upload)
+                .bind(user).bind(device).bind(expected).bind(&sha256).bind(received).bind(status).bind(blob_id)
+                .execute(&pool)
+                .await;
+            assert_eq!(sqlstate(result, status), CHECK_VIOLATION, "{expected} {sha256} {received} {status}");
+        }
+        for (expected, received, status, blob_id) in [
+            (10_i64, 0_i64, "open", none),
+            (10, 10, "open", none),
+            (0, 0, "open", none),
+            (10, 10, "completed", Some(blob)),
+            (10, 4, "failed", none),
+            (10, 4, "expired", none),
+        ] {
+            sqlx::query(upload)
+                .bind(user).bind(device).bind(expected).bind(hash('a')).bind(received).bind(status).bind(blob_id)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|error| panic!("{expected} {received} {status}: {error}"));
+        }
+    }
+}
+
+db_test! {
+    /// A snapshot's entries go with it; a blob that something references cannot be deleted (ADR 0062).
+    async fn s1_foreign_keys_cascade_to_entries_and_guard_blobs(pool: PgPool) {
+        let ids @ (user, _, _) = user_device_game(&pool).await;
+        let blob = insert_blob(&pool, user, &hash('a')).await.unwrap();
+        let first = insert_snapshot(&pool, ids, "auto").await.unwrap();
+        let second = insert_snapshot(&pool, ids, "auto").await.unwrap();
+        for snapshot in [first, second] {
+            insert_entry(&pool, snapshot, "save.dat", blob).await.unwrap();
+            insert_entry(&pool, snapshot, "dir/other.dat", blob).await.unwrap();
+        }
+        let entries = async || -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM save_snapshot_entries")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let delete_blob = async || sqlx::query("DELETE FROM blobs WHERE id = $1").bind(blob).execute(&pool).await;
+
+        assert_eq!(sqlstate(delete_blob().await, "a referenced blob"), FOREIGN_KEY_VIOLATION);
+
+        sqlx::query("DELETE FROM save_snapshots WHERE id = $1").bind(first).execute(&pool).await.unwrap();
+        assert_eq!(entries().await, 2);
+        sqlx::query("DELETE FROM save_snapshots WHERE id = $1").bind(second).execute(&pool).await.unwrap();
+        assert_eq!(entries().await, 0);
+
+        // A profile picture and a completed upload guard a blob too.
+        sqlx::query("UPDATE users SET profile_picture_blob_id = $1 WHERE id = $2")
+            .bind(blob)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sqlstate(delete_blob().await, "a profile picture"), FOREIGN_KEY_VIOLATION);
+        sqlx::query("UPDATE users SET profile_picture_blob_id = NULL WHERE id = $1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let missing = sqlx::query("UPDATE users SET profile_picture_blob_id = $1 WHERE id = $2")
+            .bind(Uuid::now_v7())
+            .bind(user)
+            .execute(&pool)
+            .await;
+        assert_eq!(sqlstate(missing, "a missing profile picture"), FOREIGN_KEY_VIOLATION);
+
+        sqlx::query(
+            "INSERT INTO upload_sessions
+                 (id, user_id, expected_size, expected_sha256, received_size, hash_state, status, blob_id, expires_at,
+                  created_at)
+             VALUES (gen_random_uuid(), $1, 10, $2, 10, '\\x00', 'completed', $3, now(), now())",
+        )
+        .bind(user)
+        .bind(hash('a'))
+        .bind(blob)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sqlstate(delete_blob().await, "an upload's blob"), FOREIGN_KEY_VIOLATION);
+        sqlx::query("DELETE FROM upload_sessions").execute(&pool).await.unwrap();
+        delete_blob().await.unwrap();
+
+        // An admin unlock needs a real admin and user game.
+        let unlock = sqlx::query(
+            "INSERT INTO admin_save_unlocks (id, admin_user_id, user_game_id, expires_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, now() + interval '15 minutes', now())",
+        )
+        .bind(user)
+        .bind(Uuid::now_v7())
+        .execute(&pool)
+        .await;
+        assert_eq!(sqlstate(unlock, "a missing user game"), FOREIGN_KEY_VIOLATION);
+    }
+}
