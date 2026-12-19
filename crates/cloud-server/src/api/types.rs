@@ -274,6 +274,58 @@ pub struct SetQuotaRequest {
     pub quota_bytes: Option<i64>,
 }
 
+/// `GET /api/v1/admin/users/{id}/user-games`: a user's games for the admin save access page ([ADR 0064]), without an
+/// unlock. The username is here so that the page can show the confirmation string `<username>/<display name>`.
+///
+/// [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct AdminUserGames {
+    pub user_id: Uuid,
+    /// As stored: the confirmation string uses it exactly.
+    pub username: String,
+    /// The user's games that are not deleted, by display name.
+    pub user_games: Vec<AdminUserGame>,
+}
+
+/// One game of [`AdminUserGames`]. Sizes are bytes, below 2^53, so a TypeScript `number`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct AdminUserGame {
+    pub id: Uuid,
+    pub display_name: String,
+    /// The game's snapshots that are not in the trash.
+    #[specta(type = u32)]
+    pub snapshot_count: u64,
+    /// The game's snapshots in the trash.
+    #[specta(type = u32)]
+    pub trashed_snapshot_count: u64,
+    /// The sizes of the distinct blobs that the game's snapshots (the trash included) reference: what the game's saves
+    /// hold on the disk. A blob that another game of the user shares counts for both games.
+    #[specta(type = u32)]
+    pub total_bytes: u64,
+    /// The desktop's time of the newest snapshot that is not in the trash.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub latest_snapshot_at: Option<OffsetDateTime>,
+    /// When the calling admin's live unlock of this game ends; `null` without one.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub unlock_expires_at: Option<OffsetDateTime>,
+}
+
+/// `POST /api/v1/admin/user-games/{id}/unlock`: the string `<username>/<game display name>`, exactly.
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct SaveUnlockRequest {
+    pub confirmation: String,
+}
+
+/// The answer of `POST /api/v1/admin/user-games/{id}/unlock`: `201`, the unlock lasts until `expires_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SaveUnlock {
+    #[serde(with = "time::serde::rfc3339")]
+    #[specta(type = String)]
+    pub expires_at: OffsetDateTime,
+}
+
 /// Makes a missing field an error, where a plain `Option` would read it as `null` (unlimited).
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where

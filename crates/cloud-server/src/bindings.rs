@@ -24,11 +24,11 @@ use protocol::{
 
 use crate::{
     api::types::{
-        AdminStorage, AdminUser, ChangePasswordRequest, CreateInviteRequest, CreateUserRequest,
-        CreatedInvite, InviteInfo, InviteStatus, LoginRequest, PasswordResetRequest,
-        RegisterRequest, RegistrationSettings, RoleInfo, SessionInfo, SetQuotaRequest,
-        SetRolesRequest, SetupRequest, UpdateMeRequest, UpdateUserRequest, User, UserRef,
-        UserStorage,
+        AdminStorage, AdminUser, AdminUserGame, AdminUserGames, ChangePasswordRequest,
+        CreateInviteRequest, CreateUserRequest, CreatedInvite, InviteInfo, InviteStatus,
+        LoginRequest, PasswordResetRequest, RegisterRequest, RegistrationSettings, RoleInfo,
+        SaveUnlock, SaveUnlockRequest, SessionInfo, SetQuotaRequest, SetRolesRequest, SetupRequest,
+        UpdateMeRequest, UpdateUserRequest, User, UserRef, UserStorage,
     },
     error::{ErrorBody, ErrorCode, FieldError},
 };
@@ -108,6 +108,11 @@ fn types() -> Types {
         .register::<GameRetention>()
         .register::<RetentionUpdateRequest>()
         .register::<RetentionUpdateResponse>()
+        // S1 ([ADR 0064], [ADR 0065]): admin save access.
+        .register::<AdminUserGames>()
+        .register::<AdminUserGame>()
+        .register::<SaveUnlockRequest>()
+        .register::<SaveUnlock>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

@@ -23,6 +23,39 @@ export type AdminUser = {
 	created_at: string,
 };
 
+/**  One game of [`AdminUserGames`]. Sizes are bytes, below 2^53, so a TypeScript `number`. */
+export type AdminUserGame = {
+	id: string,
+	display_name: string,
+	/**  The game's snapshots that are not in the trash. */
+	snapshot_count: number,
+	/**  The game's snapshots in the trash. */
+	trashed_snapshot_count: number,
+	/**
+	 *  The sizes of the distinct blobs that the game's snapshots (the trash included) reference: what the game's saves
+	 *  hold on the disk. A blob that another game of the user shares counts for both games.
+	 */
+	total_bytes: number,
+	/**  The desktop's time of the newest snapshot that is not in the trash. */
+	latest_snapshot_at: string | null,
+	/**  When the calling admin's live unlock of this game ends; `null` without one. */
+	unlock_expires_at: string | null,
+};
+
+/**
+ *  `GET /api/v1/admin/users/{id}/user-games`: a user's games for the admin save access page ([ADR 0064]), without an
+ *  unlock. The username is here so that the page can show the confirmation string `<username>/<display name>`.
+ * 
+ *  [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+ */
+export type AdminUserGames = {
+	user_id: string,
+	/**  As stored: the confirmation string uses it exactly. */
+	username: string,
+	/**  The user's games that are not deleted, by display name. */
+	user_games: AdminUserGame[],
+};
+
 /**  The consent page's choice. */
 export type AuthorizeDecision = "approve" | "deny";
 
@@ -152,7 +185,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "admin.unlock_required" | "admin.confirmation_mismatch" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -382,6 +415,16 @@ export type RoleInfo = {
 	description?: string | null,
 	/**  Permission names, sorted. */
 	permissions: string[],
+};
+
+/**  The answer of `POST /api/v1/admin/user-games/{id}/unlock`: `201`, the unlock lasts until `expires_at`. */
+export type SaveUnlock = {
+	expires_at: string,
+};
+
+/**  `POST /api/v1/admin/user-games/{id}/unlock`: the string `<username>/<game display name>`, exactly. */
+export type SaveUnlockRequest = {
+	confirmation: string,
 };
 
 /**

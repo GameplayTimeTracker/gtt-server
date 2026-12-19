@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// One user in the admin list, with the actions on that user: set the role, disable or enable, reset the password.
-// The server decides each one; its error shows in the row, in plain words.
-import { nextTick, ref, watch } from 'vue'
+// One user in the admin list, with the actions on that user: set the role, disable or enable, reset the password,
+// and a link to the user's saves for admins with `files.read_any`. The server decides each one; its error shows in
+// the row, in plain words.
+import { computed, nextTick, ref, watch } from 'vue'
 import type { AdminUser, UserStorage } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { resetPassword, setRoles, updateUser } from '../api/endpoints'
 import { formatDateTime } from '../format'
 import { describeError } from '../messages'
+import { hasPermission, sessionState } from '../stores/session'
 import QuotaEditor from './QuotaEditor.vue'
 import ResetPasswordForm from './ResetPasswordForm.vue'
 
@@ -23,6 +25,8 @@ const emit = defineEmits<{
   updated: [user: AdminUser, message: string]
   quotaSaved: [storage: UserStorage]
 }>()
+
+const canReadSaves = computed(() => hasPermission(sessionState.user, 'files.read_any'))
 
 const NO_ROLE = ''
 const currentRole = (): string => (props.user.roles.length === 1 ? props.user.roles[0]! : NO_ROLE)
@@ -140,6 +144,15 @@ async function submitReset(password: string): Promise<void> {
       >
         Reset password
       </button>
+      <RouterLink
+        v-if="canReadSaves"
+        to="adminUserSaves"
+        :params="{ id: user.id }"
+        class="btn btn--quiet"
+        :aria-label="`Saves of ${user.username}`"
+      >
+        Saves
+      </RouterLink>
     </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <QuotaEditor v-if="storage" :storage="storage" @saved="emit('quotaSaved', $event)" />

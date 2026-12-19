@@ -10,6 +10,10 @@ const settingsOnly: GuardState = {
   info: serverInfo(),
   user: user({ roles: ['settings'], permissions: ['server.settings'] }),
 }
+const fileReader: GuardState = {
+  info: serverInfo(),
+  user: user({ roles: ['support'], permissions: ['files.read_any'] }),
+}
 const needsSetup: GuardState = { info: serverInfo({ setup_required: true }), user: null }
 const unknownInfo: GuardState = { info: null, user: null }
 
@@ -69,6 +73,9 @@ describe('the guard decides', () => {
     ['admin, admin settings', root, 'adminSettings', true],
     ['server.settings only, admin users', settingsOnly, 'adminUsers', 'profile'],
     ['server.settings only, admin settings', settingsOnly, 'adminSettings', true],
+    ['user, admin user saves', member, 'adminUserSaves', 'profile'],
+    ['users.manage only, admin user saves', root, 'adminUserSaves', 'profile'],
+    ['files.read_any, admin user saves', fileReader, 'adminUserSaves', true],
     // A forced password change comes before everything that needs a login.
     ['must change, profile', mustChange, 'profile', 'changePassword'],
     ['must change, admin users', mustChange, 'adminUsers', 'changePassword'],

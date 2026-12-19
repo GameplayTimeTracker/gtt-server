@@ -30,6 +30,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -37,8 +38,8 @@ use crate::{
     AppState,
     auth::AuthAnyDownload,
     downloads::{
-        ARCHIVE_RETRY_AFTER_SECS, ArchiveFile, RangeRequest, archive_body, archive_filenames,
-        blob_body, content_disposition, download_headers, parse_range,
+        ARCHIVE_RETRY_AFTER_SECS, ArchiveFile, DownloadSlot, RangeRequest, archive_body,
+        archive_filenames, blob_body, content_disposition, download_headers, parse_range,
     },
     error::ApiError,
     hardening::DOWNLOAD_STALL_TIMEOUT,
@@ -145,14 +146,32 @@ pub async fn archive(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
-    let files = sqlx::query_as::<_, (String, OffsetDateTime, Uuid, i64, Uuid)>(
+    let files = archive_files(&mut tx, snapshot_id).await?;
+    tx.commit().await?;
+    Ok(archive_response(
+        &state,
+        &game,
+        created_at,
+        files,
+        slot,
+        snapshot_id,
+    ))
+}
+
+/// The files of a snapshot for its archive, ordered by path (byte order). The caller reads them in the
+/// `REPEATABLE READ` transaction that found the snapshot.
+pub(crate) async fn archive_files(
+    conn: &mut PgConnection,
+    snapshot_id: Uuid,
+) -> Result<Vec<ArchiveFile>, ApiError> {
+    sqlx::query_as::<_, (String, OffsetDateTime, Uuid, i64, Uuid)>(
         "SELECT e.path, e.mtime, e.blob_id, b.size, b.storage_key
          FROM save_snapshot_entries e JOIN blobs b ON b.id = e.blob_id
          WHERE e.snapshot_id = $1
          ORDER BY e.path COLLATE \"C\"",
     )
     .bind(snapshot_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(conn)
     .await?
     .into_iter()
     .map(|(path, mtime, blob_id, size, storage_key)| {
@@ -164,10 +183,22 @@ pub async fn archive(
             mtime,
         })
     })
-    .collect::<Result<Vec<_>, ApiError>>()?;
-    tx.commit().await?;
+    .collect()
+}
 
-    let (fallback, name) = archive_filenames(&game, created_at);
+/// The `200` of an archive download: the headers of [ADR 0063] with the file name from the game's display name and
+/// the snapshot's time (`created_at`, the desktop's time), and the streamed zip, which holds `slot` until it ends.
+///
+/// [ADR 0063]: ../../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+pub(crate) fn archive_response(
+    state: &AppState,
+    game: &str,
+    created_at: OffsetDateTime,
+    files: Vec<ArchiveFile>,
+    slot: DownloadSlot,
+    snapshot_id: Uuid,
+) -> Response {
+    let (fallback, name) = archive_filenames(game, created_at);
     let headers = download_headers("application/zip", content_disposition(&fallback, &name));
     let body = archive_body(
         DOWNLOAD_STALL_TIMEOUT,
@@ -176,5 +207,5 @@ pub async fn archive(
         slot,
         snapshot_id,
     );
-    Ok((StatusCode::OK, headers, body).into_response())
+    (StatusCode::OK, headers, body).into_response()
 }

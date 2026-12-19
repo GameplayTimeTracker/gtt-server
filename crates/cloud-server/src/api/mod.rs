@@ -20,6 +20,11 @@
 //! | `GET /api/v1/me/storage`                       | session or bearer                | [`storage::me`]             |
 //! | `GET /api/v1/admin/storage`                    | `storage.view`                   | [`storage::admin_overview`] |
 //! | `PUT /api/v1/admin/users/{id}/quota`           | `users.manage`                   | [`storage::set_quota`]      |
+//! | `GET /api/v1/admin/users/{id}/user-games`      | `files.read_any`                 | [`admin_saves::user_games`] |
+//! | `POST /api/v1/admin/user-games/{id}/unlock`    | `files.read_any`                 | [`admin_saves::unlock`]     |
+//! | `GET /api/v1/admin/user-games/{id}/snapshots`  | `files.read_any`, unlock         | [`admin_saves::snapshots`]  |
+//! | `GET /api/v1/admin/snapshots/{id}`             | `files.read_any`, unlock         | [`admin_saves::manifest`]   |
+//! | `GET /api/v1/admin/snapshots/{id}/archive`     | `files.read_any`, unlock         | [`admin_saves::archive`]    |
 //! | `GET /api/v1/admin/roles`                      | `users.manage`                   | [`admin::list_roles`]       |
 //! | `GET /api/v1/admin/invites`                    | `users.manage`                   | [`admin::list_invites`]     |
 //! | `POST /api/v1/admin/invites`                   | `users.manage`                   | [`admin::create_invite`]    |
@@ -69,6 +74,7 @@
 //! `404 not_found`.
 
 pub mod admin;
+pub mod admin_saves;
 pub mod auth;
 pub mod devices;
 pub mod downloads;
@@ -139,6 +145,24 @@ fn session_routes(state: AppState) -> Router<AppState> {
         )
         .route("/api/v1/admin/storage", get(storage::admin_overview))
         .route("/api/v1/admin/users/{id}/quota", put(storage::set_quota))
+        // Admin save access (ADR 0064): cookie only; the unlock is a cookie `POST`, so it gets the full CSRF check.
+        .route(
+            "/api/v1/admin/users/{id}/user-games",
+            get(admin_saves::user_games),
+        )
+        .route(
+            "/api/v1/admin/user-games/{id}/unlock",
+            post(admin_saves::unlock),
+        )
+        .route(
+            "/api/v1/admin/user-games/{id}/snapshots",
+            get(admin_saves::snapshots),
+        )
+        .route("/api/v1/admin/snapshots/{id}", get(admin_saves::manifest))
+        .route(
+            "/api/v1/admin/snapshots/{id}/archive",
+            get(admin_saves::archive),
+        )
         .route("/api/v1/admin/roles", get(admin::list_roles))
         .route(
             "/api/v1/admin/invites",

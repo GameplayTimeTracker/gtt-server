@@ -121,6 +121,10 @@ pub enum ErrorCode {
     SnapshotsInvalidManifest,
     #[serde(rename = "snapshots.not_in_trash")]
     SnapshotsNotInTrash,
+    #[serde(rename = "admin.unlock_required")]
+    AdminUnlockRequired,
+    #[serde(rename = "admin.confirmation_mismatch")]
+    AdminConfirmationMismatch,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -176,6 +180,8 @@ impl ErrorCode {
             Self::SnapshotsMissingBlobs => codes::SNAPSHOTS_MISSING_BLOBS,
             Self::SnapshotsInvalidManifest => codes::SNAPSHOTS_INVALID_MANIFEST,
             Self::SnapshotsNotInTrash => codes::SNAPSHOTS_NOT_IN_TRASH,
+            Self::AdminUnlockRequired => codes::ADMIN_UNLOCK_REQUIRED,
+            Self::AdminConfirmationMismatch => codes::ADMIN_CONFIRMATION_MISMATCH,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -390,6 +396,16 @@ pub enum ApiError {
     /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
     #[error("the snapshot is not in the trash")]
     SnapshotsNotInTrash,
+    /// An admin save route without a live unlock of the user game ([ADR 0064]). `403`.
+    ///
+    /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+    #[error("open the saves of this game with the confirmation string first")]
+    AdminUnlockRequired,
+    /// An unlock whose confirmation string is not `<username>/<game display name>` ([ADR 0064]). `422`.
+    ///
+    /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+    #[error("the confirmation string does not match")]
+    AdminConfirmationMismatch,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -426,7 +442,8 @@ impl ApiError {
             | Self::RegistrationClosed
             | Self::DevicesUploadNotAllowed
             | Self::DevicesDownloadNotAllowed
-            | Self::StorageQuotaExceeded(_) => StatusCode::FORBIDDEN,
+            | Self::StorageQuotaExceeded(_)
+            | Self::AdminUnlockRequired => StatusCode::FORBIDDEN,
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge | Self::UploadsSizeExceeded => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UploadsContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -439,7 +456,8 @@ impl ApiError {
             | Self::UploadsHashMismatch
             | Self::UploadsBlobTooLarge
             | Self::SnapshotsMissingBlobs(_)
-            | Self::SnapshotsInvalidManifest(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::SnapshotsInvalidManifest(_)
+            | Self::AdminConfirmationMismatch => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SetupAlreadyDone
             | Self::EmailTaken
             | Self::UsernameTaken
@@ -503,6 +521,8 @@ impl ApiError {
             Self::SnapshotsMissingBlobs(_) => ErrorCode::SnapshotsMissingBlobs,
             Self::SnapshotsInvalidManifest(_) => ErrorCode::SnapshotsInvalidManifest,
             Self::SnapshotsNotInTrash => ErrorCode::SnapshotsNotInTrash,
+            Self::AdminUnlockRequired => ErrorCode::AdminUnlockRequired,
+            Self::AdminConfirmationMismatch => ErrorCode::AdminConfirmationMismatch,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -686,6 +706,8 @@ mod tests {
             ErrorCode::SnapshotsMissingBlobs,
             ErrorCode::SnapshotsInvalidManifest,
             ErrorCode::SnapshotsNotInTrash,
+            ErrorCode::AdminUnlockRequired,
+            ErrorCode::AdminConfirmationMismatch,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -849,6 +871,16 @@ mod tests {
                 ApiError::UploadsTusVersion,
                 StatusCode::PRECONDITION_FAILED,
                 "uploads.tus_version",
+            ),
+            (
+                ApiError::AdminUnlockRequired,
+                StatusCode::FORBIDDEN,
+                "admin.unlock_required",
+            ),
+            (
+                ApiError::AdminConfirmationMismatch,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "admin.confirmation_mismatch",
             ),
         ] {
             let (got_status, retry, json) = body_of(error).await;

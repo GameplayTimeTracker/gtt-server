@@ -39,7 +39,7 @@ fn header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// The body of a response: its bytes, or `Err` when the stream ended with an error.
-async fn body_of(response: Response) -> Result<Bytes, axum::Error> {
+pub(super) async fn body_of(response: Response) -> Result<Bytes, axum::Error> {
     to_bytes(response.into_body(), usize::MAX).await
 }
 
@@ -49,12 +49,12 @@ async fn json_of(response: Response) -> Value {
 }
 
 /// One manifest file of a commit.
-fn file(path: &str, content: &[u8], mtime: &str) -> Value {
+pub(super) fn file(path: &str, content: &[u8], mtime: &str) -> Value {
     json!({ "path": path, "sha256": sha(content), "size": content.len(), "mtime": mtime })
 }
 
 /// The headers that every download sends ([ADR 0063]); the CSP is exactly `sandbox`, once.
-fn assert_download_headers(headers: &HeaderMap, content_type: &str) {
+pub(super) fn assert_download_headers(headers: &HeaderMap, content_type: &str) {
     assert_eq!(header(headers, header::CONTENT_TYPE), Some(content_type));
     assert_eq!(
         header(headers, header::X_CONTENT_TYPE_OPTIONS),
@@ -75,7 +75,7 @@ fn assert_download_headers(headers: &HeaderMap, content_type: &str) {
 
 /// The entries of a zip: name, content, and the extended timestamp, read with the `zip` crate (which checks each
 /// CRC-32).
-fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>, Option<u32>)> {
+pub(super) fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>, Option<u32>)> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     (0..archive.len())
         .map(|index| {
@@ -166,7 +166,7 @@ impl Server {
         (alice, tokens, cookie, snapshot)
     }
 
-    async fn commit_snapshot(
+    pub(super) async fn commit_snapshot(
         &self,
         access: &str,
         user_game: Uuid,

@@ -14,6 +14,7 @@
 //! | SGDB proxy routes        | user ID                | GCRA: 10 at once, then one more every 2 s (30 a minute), ADR 0046 |
 //! | SGDB checks of new IDs (`games:resolve`, `:map`) | user ID | The SGDB proxy limit's budget and map; spent → unverified (ADR 0046) |
 //! | New catalog rows (`games:resolve`, `:map`) | user ID | GCRA: 400 at once, then one more every 18 s (200 an hour), ADR 0045 |
+//! | Admin save unlocks (`POST /api/v1/admin/user-games/{id}/unlock`) | admin's user ID | GCRA: 10 at once, then one more every 6 s (10 a minute), ADR 0064 |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
@@ -94,6 +95,13 @@ pub const SGDB_PER_USER_PERIOD: Duration = Duration::from_secs(2);
 pub const NEW_GAMES_PER_USER_BURST: u32 = 400;
 /// … then one more each period: 200 an hour.
 pub const NEW_GAMES_PER_USER_PERIOD: Duration = Duration::from_secs(18);
+
+/// Admin save unlock attempts per admin, right or wrong: a burst of this many …
+pub const UNLOCK_PER_ADMIN_BURST: u32 = 10;
+/// … then one more each period: 10 a minute ([ADR 0064]).
+///
+/// [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+pub const UNLOCK_PER_ADMIN_PERIOD: Duration = Duration::from_secs(6);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -253,6 +261,7 @@ pub struct Limits {
     authorize_per_user: Limiter<Uuid>,
     sgdb_per_user: Limiter<Uuid>,
     new_games_per_user: Limiter<Uuid>,
+    unlock_per_admin: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -268,6 +277,7 @@ impl std::fmt::Debug for Limits {
             .field("authorize_per_user_keys", &self.authorize_per_user.len())
             .field("sgdb_per_user_keys", &self.sgdb_per_user.len())
             .field("new_games_per_user_keys", &self.new_games_per_user.len())
+            .field("unlock_per_admin_keys", &self.unlock_per_admin.len())
             .finish_non_exhaustive()
     }
 }
@@ -317,6 +327,10 @@ impl Limits {
             ),
             new_games_per_user: RateLimiter::hashmap_with_clock(
                 quota(NEW_GAMES_PER_USER_BURST, NEW_GAMES_PER_USER_PERIOD),
+                clock.clone(),
+            ),
+            unlock_per_admin: RateLimiter::hashmap_with_clock(
+                quota(UNLOCK_PER_ADMIN_BURST, UNLOCK_PER_ADMIN_PERIOD),
                 clock.clone(),
             ),
             clock,
@@ -379,6 +393,11 @@ impl Limits {
     /// The per-user limit on new catalog rows ([`crate::games::find_or_create_game`]).
     pub fn check_new_game(&self, user_id: Uuid) -> Result<(), ApiError> {
         check(&self.new_games_per_user, &self.clock, user_id)
+    }
+
+    /// The per-admin limit of the admin save unlock ([`crate::api::admin_saves::unlock`]): every attempt counts.
+    pub fn check_unlock(&self, admin_id: Uuid) -> Result<(), ApiError> {
+        check(&self.unlock_per_admin, &self.clock, admin_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -459,6 +478,7 @@ impl Limits {
             &self.authorize_per_user,
             &self.sgdb_per_user,
             &self.new_games_per_user,
+            &self.unlock_per_admin,
         ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();
@@ -758,6 +778,23 @@ mod tests {
         limits.check_token(ip(1)).unwrap();
         limits.clock().advance(TOKEN_PER_IP_PERIOD);
         limits.check_token(IP).unwrap();
+    }
+
+    #[test]
+    fn the_unlock_limit_allows_ten_per_admin_a_minute() {
+        let limits = limits();
+        let (alice, bob) = (Uuid::now_v7(), Uuid::now_v7());
+        for _ in 0..UNLOCK_PER_ADMIN_BURST {
+            limits.check_unlock(alice).unwrap();
+        }
+        assert!(matches!(
+            limits.check_unlock(alice),
+            Err(ApiError::RateLimited { .. })
+        ));
+        limits.check_unlock(bob).unwrap();
+        limits.clock().advance(UNLOCK_PER_ADMIN_PERIOD);
+        limits.check_unlock(alice).unwrap();
+        assert!(limits.check_unlock(alice).is_err());
     }
 
     #[test]

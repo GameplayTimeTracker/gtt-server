@@ -2,6 +2,7 @@
 import type {
   AdminStorage,
   AdminUser,
+  AdminUserGames,
   AuthorizeRequest,
   AuthorizeResponse,
   ChangePasswordRequest,
@@ -17,6 +18,8 @@ import type {
   RegisterRequest,
   RegistrationSettings,
   RoleInfo,
+  SaveUnlock,
+  SaveUnlockRequest,
   ServerInfo,
   SessionInfo,
   SessionListPage,
@@ -146,3 +149,22 @@ export const putRetention = (gameId: string, body: RetentionUpdateRequest) =>
 export const getAdminStorage = () => api.get<AdminStorage>(`${API}/admin/storage`)
 export const setQuota = (userId: string, body: SetQuotaRequest) =>
   api.put<UserStorage>(`${API}/admin/users/${id(userId)}/quota`, body)
+
+// Admin save access (ADR 0064). Every call but the game list needs a live unlock of the game.
+export const getAdminUserGames = (userId: string) =>
+  api.get<AdminUserGames>(`${API}/admin/users/${id(userId)}/user-games`)
+export const unlockSaves = (userGameId: string, body: SaveUnlockRequest) =>
+  api.post<SaveUnlock>(`${API}/admin/user-games/${id(userGameId)}/unlock`, body)
+/** One page of every snapshot of a game, the trash included, newest first. */
+export function listAdminSnapshotPage(
+  userGameId: string,
+  before: string | null = null,
+): Promise<SnapshotListPage> {
+  const query = before ? `?${new URLSearchParams({ before })}` : ''
+  return api.get<SnapshotListPage>(`${API}/admin/user-games/${id(userGameId)}/snapshots${query}`)
+}
+export const getAdminSnapshot = (snapshotId: string) =>
+  api.get<SnapshotManifest>(`${API}/admin/snapshots/${id(snapshotId)}`)
+/** The link of the zip; the server writes an audit entry for each download. */
+export const adminArchiveUrl = (snapshotId: string) =>
+  `${API}/admin/snapshots/${id(snapshotId)}/archive`

@@ -107,6 +107,10 @@ export function describeError(error: ApiError): string {
       return 'The storage quota is used up.'
     case 'storage.disk_full':
       return 'The server has no free disk space left.'
+    case 'admin.unlock_required':
+      return 'The access to these saves has ended. Open them again.'
+    case 'admin.confirmation_mismatch':
+      return 'The text does not match. Type the username and the game name exactly as shown, with the same capital letters and spaces.'
     case 'snapshots.missing_blobs':
     case 'snapshots.invalid_manifest':
       return 'The server could not use this snapshot.'

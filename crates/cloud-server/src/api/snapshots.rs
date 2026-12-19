@@ -74,6 +74,7 @@ macro_rules! select_snapshots {
          FROM save_snapshots s LEFT JOIN devices d ON d.id = s.device_id"
     };
 }
+pub(crate) use select_snapshots;
 
 fn wire_time(value: OffsetDateTime) -> Result<WireTime, ApiError> {
     WireTime::try_from(value).map_err(ApiError::internal)
@@ -399,24 +400,54 @@ pub async fn list(
     query: Result<Query<SnapshotListQuery>, QueryRejection>,
 ) -> Result<Json<SnapshotListPage>, ApiError> {
     let user_game_id = parse_id(&id)?;
-    let Query(query) = query.map_err(|_| ApiError::field("query", FieldError::InvalidBody))?;
-    let limit = query.limit.unwrap_or(SNAPSHOT_LIST_DEFAULT_LIMIT);
-    if !(1..=SNAPSHOT_LIST_MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::field("limit", FieldError::OutOfRange));
-    }
-    let before = query
-        .before
-        .as_deref()
-        .map(|cursor| {
-            decode_cursor(cursor).ok_or(ApiError::field("before", FieldError::InvalidBody))
-        })
-        .transpose()?;
-
+    let paging = Paging::from_query(query)?;
     let mut conn = state.db().acquire().await?;
     require_live_user_game(&mut conn, user_game_id, caller.user().id).await?;
+    Ok(Json(page(&mut conn, user_game_id, paging, false).await?))
+}
+
+/// The checked `limit` and `before` of a snapshot list ([`list`], and the admin's list of every snapshot).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Paging {
+    limit: u32,
+    before: Option<(OffsetDateTime, Uuid)>,
+}
+
+impl Paging {
+    /// `limit` outside 1 to [`SNAPSHOT_LIST_MAX_LIMIT`] is `422` with `{ limit: validation.out_of_range }`, a cursor
+    /// that does not decode `{ before: validation.invalid_body }`, a query that does not parse
+    /// `{ query: validation.invalid_body }`.
+    pub(crate) fn from_query(
+        query: Result<Query<SnapshotListQuery>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let Query(query) = query.map_err(|_| ApiError::field("query", FieldError::InvalidBody))?;
+        let limit = query.limit.unwrap_or(SNAPSHOT_LIST_DEFAULT_LIMIT);
+        if !(1..=SNAPSHOT_LIST_MAX_LIMIT).contains(&limit) {
+            return Err(ApiError::field("limit", FieldError::OutOfRange));
+        }
+        let before = query
+            .before
+            .as_deref()
+            .map(|cursor| {
+                decode_cursor(cursor).ok_or(ApiError::field("before", FieldError::InvalidBody))
+            })
+            .transpose()?;
+        Ok(Self { limit, before })
+    }
+}
+
+/// One page of a user game's snapshots, newest first by `(created_at, id)` (the client's time), with the trash or
+/// without it. The caller has checked that it may see the game.
+pub(crate) async fn page(
+    conn: &mut PgConnection,
+    user_game_id: Uuid,
+    paging: Paging,
+    with_trash: bool,
+) -> Result<SnapshotListPage, ApiError> {
+    let Paging { limit, before } = paging;
     let rows = sqlx::query(concat!(
         select_snapshots!(),
-        " WHERE s.user_game_id = $1 AND s.deleted_at IS NULL
+        " WHERE s.user_game_id = $1 AND ($5 OR s.deleted_at IS NULL)
            AND ($2::timestamptz IS NULL OR (s.client_created_at, s.id) < ($2, $3))
          ORDER BY s.client_created_at DESC, s.id DESC
          LIMIT $4"
@@ -425,6 +456,7 @@ pub async fn list(
     .bind(before.map(|(at, _)| at))
     .bind(before.map(|(_, id)| id))
     .bind(i64::from(limit) + 1)
+    .bind(with_trash)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -440,10 +472,10 @@ pub async fn list(
         ));
         snapshots.push(snapshot);
     }
-    Ok(Json(SnapshotListPage {
+    Ok(SnapshotListPage {
         snapshots,
         next_before: last.filter(|_| more).map(|(at, id)| encode_cursor(at, id)),
-    }))
+    })
 }
 
 /// `GET /api/v1/snapshots/{id}` (either, `can_download` for a device): the manifest. The path is registered as
@@ -474,14 +506,25 @@ pub async fn manifest(
     .await?
     .ok_or(ApiError::NotFound)?;
     let snapshot = snapshot_from_row(&row)?;
-    let files = sqlx::query_as::<_, (String, String, i64, OffsetDateTime, Uuid)>(
+    let files = manifest_files(&mut tx, snapshot_id).await?;
+    tx.commit().await?;
+    Ok(Json(SnapshotManifest { snapshot, files }))
+}
+
+/// The files of a snapshot, ordered by path (byte order). The caller reads them in the `REPEATABLE READ` transaction
+/// that found the snapshot, so a purge between the two queries cannot answer a snapshot without its files.
+pub(crate) async fn manifest_files(
+    conn: &mut PgConnection,
+    snapshot_id: Uuid,
+) -> Result<Vec<SnapshotManifestFile>, ApiError> {
+    sqlx::query_as::<_, (String, String, i64, OffsetDateTime, Uuid)>(
         "SELECT e.path, b.sha256::text, b.size, e.mtime, e.blob_id
          FROM save_snapshot_entries e JOIN blobs b ON b.id = e.blob_id
          WHERE e.snapshot_id = $1
          ORDER BY e.path COLLATE \"C\"",
     )
     .bind(snapshot_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(conn)
     .await?
     .into_iter()
     .map(|(path, sha256, size, mtime, blob_id)| {
@@ -493,9 +536,7 @@ pub async fn manifest(
             blob_id,
         })
     })
-    .collect::<Result<Vec<_>, ApiError>>()?;
-    tx.commit().await?;
-    Ok(Json(SnapshotManifest { snapshot, files }))
+    .collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

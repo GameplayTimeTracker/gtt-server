@@ -8,8 +8,8 @@ import { loadServerInfo, serverInfoState } from './stores/serverInfo'
 import { ensureSession, hasPermission, sessionState } from './stores/session'
 
 type Name = keyof typeof routes
-/** A redirect goes to a page without params; the game pages need an ID. */
-export type Decision = true | { name: Exclude<Name, 'game' | 'save'> }
+/** A redirect goes to a page without params; the game pages and a user's saves need an ID. */
+export type Decision = true | { name: Exclude<Name, 'game' | 'save' | 'adminUserSaves'> }
 
 export interface GuardState {
   info: ServerInfo | null
@@ -33,6 +33,7 @@ const ADMIN_PERMISSION: Partial<Record<Name, string>> = {
   adminUsers: 'users.manage',
   adminInvites: 'users.manage',
   adminStorage: 'storage.view',
+  adminUserSaves: 'files.read_any',
   adminSettings: 'server.settings',
 }
 
