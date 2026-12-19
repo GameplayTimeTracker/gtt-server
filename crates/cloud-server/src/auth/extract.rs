@@ -16,9 +16,12 @@
 //!   `Authorization: Bearer` header the bearer token decides, and the cookie is not read.
 //! - [`AuthAnyAllowingPasswordChange`]: only for `GET /api/v1/me`. The cookie path allows a pending password change,
 //!   as [`AuthUserAllowingPasswordChange`] does; the bearer path does not.
-//! - [`RequireDevice<P>`]: an [`AuthDevice`] whose device has the permission `P` ([`CanUpload`]), else `403` with the
-//!   permission's code (`devices.upload_not_allowed`, [ADR 0060]). The flag comes from the devices row, read by the
-//!   bearer check of this request, so a change on the devices page holds from the next request.
+//! - [`RequireDevice<P>`]: an [`AuthDevice`] whose device has the permission `P` ([`CanUpload`], [`CanDownload`]),
+//!   else `403` with the permission's code (`devices.upload_not_allowed`, `devices.download_not_allowed`,
+//!   [ADR 0060]). The flag comes from the devices row, read by the bearer check of this request, so a change on the
+//!   devices page holds from the next request.
+//! - [`AuthAnyWith<P>`]: an [`AuthAny`] whose device, for a bearer token, has the permission `P`; a session needs no
+//!   device permission. [`AuthAnyDownload`] is the one of the snapshot reads ("either, download", [ADR 0060]).
 //! - [`AuthUser`] and the permission checks stay cookie-only, so a stolen desktop token cannot act as the user in the
 //!   admin or profile API.
 //!
@@ -252,6 +255,20 @@ impl DevicePermission for CanUpload {
     }
 }
 
+/// `can_download`: the snapshot list, the manifest, the archive and the blob download.
+#[derive(Debug, Clone, Copy)]
+pub struct CanDownload;
+
+impl DevicePermission for CanDownload {
+    fn granted(device: &DeviceUser) -> bool {
+        device.can_download
+    }
+
+    fn refused() -> ApiError {
+        ApiError::DevicesDownloadNotAllowed
+    }
+}
+
 /// An [`AuthDevice`] whose device has the permission `P`. See the module docs.
 #[derive(Debug, Clone)]
 pub struct RequireDevice<P: DevicePermission>(pub DeviceUser, PhantomData<P>);
@@ -323,6 +340,41 @@ impl FromRequestParts<AppState> for AuthAny {
             return Err(ApiError::PasswordChangeRequired);
         }
         Ok(caller)
+    }
+}
+
+/// An [`AuthAny`] whose device has the permission `P` when the caller is a bearer token; a cookie session needs no
+/// device permission ([ADR 0060] § Routes). See the module docs.
+///
+/// [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+#[derive(Debug, Clone)]
+pub struct AuthAnyWith<P: DevicePermission>(pub AuthAny, PhantomData<P>);
+
+/// "Either, download": the session, or a device with `can_download`.
+pub type AuthAnyDownload = AuthAnyWith<CanDownload>;
+
+impl<P: DevicePermission> Deref for AuthAnyWith<P> {
+    type Target = AuthAny;
+
+    fn deref(&self) -> &AuthAny {
+        &self.0
+    }
+}
+
+impl<P: DevicePermission> FromRequestParts<AppState> for AuthAnyWith<P> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let caller = AuthAny::from_request_parts(parts, state).await?;
+        if let AuthAny::Device(device) = &caller
+            && !P::granted(device)
+        {
+            return Err(P::refused());
+        }
+        Ok(Self(caller, PhantomData))
     }
 }
 

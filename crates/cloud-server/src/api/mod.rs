@@ -45,6 +45,9 @@
 //! | `HEAD /api/v1/uploads/{id}`                    | bearer, `can_upload`             | [`uploads::head`]           |
 //! | `POST /api/v1/uploads/{id}/complete`           | bearer, `can_upload`             | [`uploads::complete`]       |
 //! | `POST /api/v1/blobs:check`                     | bearer, `can_upload`             | [`uploads::check`]          |
+//! | `POST /api/v1/user-games/{id}/snapshots`       | bearer, `can_upload`             | [`snapshots::commit`]       |
+//! | `GET /api/v1/user-games/{id}/snapshots`        | session or bearer, `can_download`| [`snapshots::list`]         |
+//! | `GET /api/v1/snapshots/{id}`                   | session or bearer, `can_download`| [`snapshots::manifest`]     |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -65,6 +68,7 @@ pub mod server_info;
 pub mod sessions;
 pub mod setup;
 pub mod sgdb;
+pub mod snapshots;
 pub mod stats;
 pub mod types;
 pub mod uploads;
@@ -140,6 +144,10 @@ fn session_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/sessions", get(sessions::list))
         .route("/api/v1/stats/daily", get(stats::daily))
         .route("/api/v1/stats/games", get(stats::game_totals))
+        // `GET` takes a bearer token too, but `GET` is never checked. `{target}` is the snapshot ID, or
+        // `<id>:undelete` and `<id>:purge` for the cookie-only actions that later share the path (ADR 0060), which
+        // is why it is in this group.
+        .route("/api/v1/snapshots/{target}", get(snapshots::manifest))
         // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the
         // CSRF check too, so a `PUT` there is `403 csrf.rejected`, and only a request that passes it gets the 405
         // (ADR 0042 accepts this).
@@ -192,6 +200,13 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         .route(
             "/api/v1/blobs:check",
             post(uploads::check).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),
+        )
+        // The commit takes only a device; the list takes either. 16 MiB for the commit's extractor too.
+        .route(
+            "/api/v1/user-games/{id}/snapshots",
+            post(snapshots::commit)
+                .layer(DefaultBodyLimit::max(hardening::SNAPSHOT_COMMIT_LIMIT))
+                .get(snapshots::list),
         )
         .route_layer(middleware::from_fn_with_state(
             state,

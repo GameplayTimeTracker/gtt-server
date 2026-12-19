@@ -19,8 +19,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use protocol::{
-    OffsetMismatchDetails, QuotaExceededDetails, UPLOAD_OFFSET_HEADER, UploadNotOpenDetails,
-    UploadStatus,
+    InvalidManifestDetails, MissingBlobsDetails, OffsetMismatchDetails, QuotaExceededDetails,
+    UPLOAD_OFFSET_HEADER, UploadNotOpenDetails, UploadStatus,
 };
 use serde::Serialize;
 use specta::Type;
@@ -89,6 +89,8 @@ pub enum ErrorCode {
     SgdbUpstreamFailed,
     #[serde(rename = "devices.upload_not_allowed")]
     DevicesUploadNotAllowed,
+    #[serde(rename = "devices.download_not_allowed")]
+    DevicesDownloadNotAllowed,
     #[serde(rename = "uploads.offset_mismatch")]
     UploadsOffsetMismatch,
     #[serde(rename = "uploads.size_exceeded")]
@@ -111,6 +113,10 @@ pub enum ErrorCode {
     StorageQuotaExceeded,
     #[serde(rename = "storage.disk_full")]
     StorageDiskFull,
+    #[serde(rename = "snapshots.missing_blobs")]
+    SnapshotsMissingBlobs,
+    #[serde(rename = "snapshots.invalid_manifest")]
+    SnapshotsInvalidManifest,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -150,6 +156,7 @@ impl ErrorCode {
             Self::SgdbBusy => codes::SGDB_BUSY,
             Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
             Self::DevicesUploadNotAllowed => codes::DEVICES_UPLOAD_NOT_ALLOWED,
+            Self::DevicesDownloadNotAllowed => codes::DEVICES_DOWNLOAD_NOT_ALLOWED,
             Self::UploadsOffsetMismatch => codes::UPLOADS_OFFSET_MISMATCH,
             Self::UploadsSizeExceeded => codes::UPLOADS_SIZE_EXCEEDED,
             Self::UploadsHashMismatch => codes::UPLOADS_HASH_MISMATCH,
@@ -161,6 +168,8 @@ impl ErrorCode {
             Self::UploadsTusVersion => codes::UPLOADS_TUS_VERSION,
             Self::StorageQuotaExceeded => codes::STORAGE_QUOTA_EXCEEDED,
             Self::StorageDiskFull => codes::STORAGE_DISK_FULL,
+            Self::SnapshotsMissingBlobs => codes::SNAPSHOTS_MISSING_BLOBS,
+            Self::SnapshotsInvalidManifest => codes::SNAPSHOTS_INVALID_MANIFEST,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -315,6 +324,11 @@ pub enum ApiError {
     /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
     #[error("this device may not upload saves")]
     DevicesUploadNotAllowed,
+    /// A snapshot read that needs `can_download`, called by a device without it ([ADR 0060]). `403`.
+    ///
+    /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+    #[error("this device may not download saves")]
+    DevicesDownloadNotAllowed,
     /// A `PATCH` whose `Upload-Offset` is not the upload's offset. `409`, the offset in `details` and in the
     /// `Upload-Offset` header ([ADR 0061]).
     ///
@@ -351,6 +365,15 @@ pub enum ApiError {
     /// The data volume has less than `GTT_MIN_FREE_BYTES` free. `503`, `Retry-After: 600`.
     #[error("the server's storage is full")]
     StorageDiskFull,
+    /// A snapshot commit that names hashes the user has no blob for ([ADR 0062]). `422`, every missing hash once in
+    /// `details`.
+    ///
+    /// [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+    #[error("some files of the snapshot are not uploaded")]
+    SnapshotsMissingBlobs(MissingBlobsDetails),
+    /// A snapshot manifest that breaks a rule ([ADR 0062]). `422`, the reason and the index in `details`.
+    #[error("the snapshot manifest is not valid")]
+    SnapshotsInvalidManifest(InvalidManifestDetails),
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -386,6 +409,7 @@ impl ApiError {
             | Self::InviteInvalid
             | Self::RegistrationClosed
             | Self::DevicesUploadNotAllowed
+            | Self::DevicesDownloadNotAllowed
             | Self::StorageQuotaExceeded(_) => StatusCode::FORBIDDEN,
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge | Self::UploadsSizeExceeded => StatusCode::PAYLOAD_TOO_LARGE,
@@ -396,7 +420,9 @@ impl ApiError {
             | Self::GamesSgdbUnknown
             | Self::GamesOffsetOutOfRange
             | Self::UploadsHashMismatch
-            | Self::UploadsBlobTooLarge => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::UploadsBlobTooLarge
+            | Self::SnapshotsMissingBlobs(_)
+            | Self::SnapshotsInvalidManifest(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SetupAlreadyDone
             | Self::EmailTaken
             | Self::UsernameTaken
@@ -443,6 +469,7 @@ impl ApiError {
             Self::SgdbBusy { .. } => ErrorCode::SgdbBusy,
             Self::SgdbUpstreamFailed => ErrorCode::SgdbUpstreamFailed,
             Self::DevicesUploadNotAllowed => ErrorCode::DevicesUploadNotAllowed,
+            Self::DevicesDownloadNotAllowed => ErrorCode::DevicesDownloadNotAllowed,
             Self::UploadsOffsetMismatch { .. } => ErrorCode::UploadsOffsetMismatch,
             Self::UploadsSizeExceeded => ErrorCode::UploadsSizeExceeded,
             Self::UploadsHashMismatch => ErrorCode::UploadsHashMismatch,
@@ -454,6 +481,8 @@ impl ApiError {
             Self::UploadsTusVersion => ErrorCode::UploadsTusVersion,
             Self::StorageQuotaExceeded(_) => ErrorCode::StorageQuotaExceeded,
             Self::StorageDiskFull => ErrorCode::StorageDiskFull,
+            Self::SnapshotsMissingBlobs(_) => ErrorCode::SnapshotsMissingBlobs,
+            Self::SnapshotsInvalidManifest(_) => ErrorCode::SnapshotsInvalidManifest,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -505,6 +534,10 @@ pub enum ErrorDetails {
     UploadNotOpen(UploadNotOpenDetails),
     /// `storage.quota_exceeded`: `{ quota_bytes, used_bytes, reserved_bytes }`.
     QuotaExceeded(QuotaExceededDetails),
+    /// `snapshots.missing_blobs`: `{ missing }`.
+    MissingBlobs(MissingBlobsDetails),
+    /// `snapshots.invalid_manifest`: `{ reason, index? }`.
+    InvalidManifest(InvalidManifestDetails),
 }
 
 impl IntoResponse for ApiError {
@@ -528,6 +561,12 @@ impl IntoResponse for ApiError {
                 Some(ErrorDetails::UploadNotOpen(UploadNotOpenDetails { status }))
             }
             &Self::StorageQuotaExceeded(details) => Some(ErrorDetails::QuotaExceeded(details)),
+            Self::SnapshotsMissingBlobs(details) => {
+                Some(ErrorDetails::MissingBlobs(details.clone()))
+            }
+            &Self::SnapshotsInvalidManifest(details) => {
+                Some(ErrorDetails::InvalidManifest(details))
+            }
             _ => None,
         };
         let body = ErrorBody {
@@ -606,6 +645,7 @@ mod tests {
             ErrorCode::SgdbBusy,
             ErrorCode::SgdbUpstreamFailed,
             ErrorCode::DevicesUploadNotAllowed,
+            ErrorCode::DevicesDownloadNotAllowed,
             ErrorCode::UploadsOffsetMismatch,
             ErrorCode::UploadsSizeExceeded,
             ErrorCode::UploadsHashMismatch,
@@ -617,6 +657,8 @@ mod tests {
             ErrorCode::UploadsTusVersion,
             ErrorCode::StorageQuotaExceeded,
             ErrorCode::StorageDiskFull,
+            ErrorCode::SnapshotsMissingBlobs,
+            ErrorCode::SnapshotsInvalidManifest,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -747,6 +789,11 @@ mod tests {
                 "devices.upload_not_allowed",
             ),
             (
+                ApiError::DevicesDownloadNotAllowed,
+                StatusCode::FORBIDDEN,
+                "devices.download_not_allowed",
+            ),
+            (
                 ApiError::UploadsSizeExceeded,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "uploads.size_exceeded",
@@ -821,6 +868,31 @@ mod tests {
         assert_eq!(
             json["details"],
             serde_json::json!({ "quota_bytes": 100, "used_bytes": 60, "reserved_bytes": 30 })
+        );
+
+        let hash = protocol::Sha256::parse(&"e".repeat(64)).unwrap();
+        let (status, _, json) = body_of(ApiError::SnapshotsMissingBlobs(MissingBlobsDetails {
+            missing: vec![hash],
+        }))
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json["code"], "snapshots.missing_blobs");
+        assert_eq!(
+            json["details"],
+            serde_json::json!({ "missing": ["e".repeat(64)] })
+        );
+
+        let (status, _, json) =
+            body_of(ApiError::SnapshotsInvalidManifest(InvalidManifestDetails {
+                reason: protocol::ManifestProblem::PathConflict,
+                index: Some(2),
+            }))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json["code"], "snapshots.invalid_manifest");
+        assert_eq!(
+            json["details"],
+            serde_json::json!({ "reason": "path_conflict", "index": 2 })
         );
     }
 }

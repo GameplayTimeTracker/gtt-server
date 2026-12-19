@@ -35,12 +35,12 @@ fn upload_config() -> crate::Config {
     config
 }
 
-fn sha(data: &[u8]) -> String {
+pub(super) fn sha(data: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(data))
 }
 
 /// `len` bytes that are not all alike.
-fn data(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn data(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u64 * 131 + u64::from(seed) * 7 % 251) as u8)
         .collect()
@@ -61,12 +61,12 @@ fn header<'a>(reply: &'a Reply, name: &str) -> Option<&'a str> {
 }
 
 impl Server {
-    fn uploads(pool: PgPool) -> Self {
+    pub(super) fn uploads(pool: PgPool) -> Self {
         Self::with(pool, upload_config(), hasher(4))
     }
 
     /// A user with a paired device. Returns the user ID and the tokens.
-    async fn uploader(&self, name: &str) -> (Uuid, Tokens) {
+    pub(super) async fn uploader(&self, name: &str) -> (Uuid, Tokens) {
         let (user, cookie) = self.logged_in(&format!("{name}@example.com"), name).await;
         (user, self.pair(&cookie, None).await)
     }
@@ -99,7 +99,7 @@ impl Server {
     }
 
     /// Uploads `content` in one chunk; returns the blob ID.
-    async fn upload_all(&self, access: &str, content: &[u8]) -> Uuid {
+    pub(super) async fn upload_all(&self, access: &str, content: &[u8]) -> Uuid {
         let reply = self.create(access, content).await;
         if reply.status == StatusCode::OK {
             return reply.json["blob_id"].as_str().unwrap().parse().unwrap();
@@ -120,7 +120,7 @@ impl Server {
         .unwrap()
     }
 
-    async fn blob_row(&self, id: Uuid) -> BlobRow {
+    pub(super) async fn blob_row(&self, id: Uuid) -> BlobRow {
         sqlx::query_as(
             "SELECT user_id, sha256::text AS sha256, size, storage_key, unreferenced_since FROM blobs WHERE id = $1",
         )
@@ -191,12 +191,12 @@ struct UploadRow {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct BlobRow {
+pub(super) struct BlobRow {
     user_id: Uuid,
     sha256: String,
     size: i64,
     storage_key: Uuid,
-    unreferenced_since: Option<OffsetDateTime>,
+    pub(super) unreferenced_since: Option<OffsetDateTime>,
 }
 
 fn assert_tus(reply: &Reply) {

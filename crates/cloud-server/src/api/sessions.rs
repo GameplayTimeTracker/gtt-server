@@ -243,12 +243,12 @@ pub async fn delete(
     }))
 }
 
-fn encode_cursor(started_at: OffsetDateTime, id: Uuid) -> String {
+pub(crate) fn encode_cursor(started_at: OffsetDateTime, id: Uuid) -> String {
     let micros = started_at.unix_timestamp_nanos() / 1000;
     URL_SAFE_NO_PAD.encode(format!("{micros}.{id}"))
 }
 
-fn decode_cursor(cursor: &str) -> Option<(OffsetDateTime, Uuid)> {
+pub(crate) fn decode_cursor(cursor: &str) -> Option<(OffsetDateTime, Uuid)> {
     let text = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
     let (micros, id) = text.split_once('.')?;
     let micros: i128 = micros.parse().ok()?;

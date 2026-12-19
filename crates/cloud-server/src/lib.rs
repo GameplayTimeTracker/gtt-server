@@ -22,6 +22,7 @@ pub mod jobs;
 pub mod oauth;
 pub mod request_context;
 pub mod reset_password;
+pub mod retention;
 pub mod server;
 pub mod settings;
 pub mod sgdb_proxy;

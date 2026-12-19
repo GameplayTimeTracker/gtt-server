@@ -15,9 +15,9 @@ pub mod token;
 pub mod validate;
 
 pub use extract::{
-    AuditRead, AuthAny, AuthAnyAllowingPasswordChange, AuthDevice, AuthUser,
-    AuthUserAllowingPasswordChange, CanUpload, CatalogMerge, DevicePermission, FilesReadAny,
-    Permission, RequireDevice, RequirePermission, ServerSettings, SessionUser, StatsViewPublic,
-    StorageView, UsersManage,
+    AuditRead, AuthAny, AuthAnyAllowingPasswordChange, AuthAnyDownload, AuthAnyWith, AuthDevice,
+    AuthUser, AuthUserAllowingPasswordChange, CanDownload, CanUpload, CatalogMerge,
+    DevicePermission, FilesReadAny, Permission, RequireDevice, RequirePermission, ServerSettings,
+    SessionUser, StatsViewPublic, StorageView, UsersManage,
 };
 pub use password::Hasher;

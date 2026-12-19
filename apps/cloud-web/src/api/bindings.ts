@@ -142,7 +142,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -153,7 +153,11 @@ OffsetMismatchDetails |
 /**  `uploads.not_open`: `{ status }`. */
 UploadNotOpenDetails | 
 /**  `storage.quota_exceeded`: `{ quota_bytes, used_bytes, reserved_bytes }`. */
-QuotaExceededDetails;
+QuotaExceededDetails | 
+/**  `snapshots.missing_blobs`: `{ missing }`. */
+MissingBlobsDetails | 
+/**  `snapshots.invalid_manifest`: `{ reason, index? }`. */
+InvalidManifestDetails;
 
 /**  The code of one invalid field, in the `details` of `validation.failed`. */
 export type FieldError = 
@@ -205,6 +209,13 @@ export type GameTotalsQuery = {
 	tz: string,
 };
 
+/**  The `details` of `snapshots.invalid_manifest`. */
+export type InvalidManifestDetails = {
+	reason: ManifestProblem,
+	/**  The index in `files` of the first bad file; absent for `too_many_files` and the `created_at` reasons. */
+	index?: number | null,
+};
+
 /**  An invite, never with its token: `GET /api/v1/admin/invites`. */
 export type InviteInfo = {
 	id: string,
@@ -230,6 +241,26 @@ export type InviteStatus =
 export type LoginRequest = {
 	email: string,
 	password: string,
+};
+
+/**  Why a manifest was refused: the `reason` of [`InvalidManifestDetails`]. */
+export type ManifestProblem = 
+/**  More than [`MANIFEST_MAX_FILES`] files. */
+"too_many_files" | 
+/**  A path breaks [`validate_snapshot_path`]. */
+"path_invalid" | 
+/**  Two paths are equal or differ only in case, or a file's path is a folder of another file's path. */
+"path_conflict" | 
+/**  A size other than the blob's. Only the server checks it: it needs the blobs. */
+"size_mismatch" | 
+/**  `created_at` more than [`SNAPSHOT_FUTURE_SLACK_SECONDS`] ahead of the server's clock. */
+"created_at_in_future" | 
+/**  `created_at` before [`SNAPSHOT_MIN_CREATED_AT`]. */
+"created_at_too_old";
+
+/**  The `details` of `snapshots.missing_blobs`: every missing hash once. */
+export type MissingBlobsDetails = {
+	missing: string[],
 };
 
 /**  The `details` of `uploads.offset_mismatch`: the current offset (also in the `Upload-Offset` header). */

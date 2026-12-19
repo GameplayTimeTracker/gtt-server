@@ -14,6 +14,7 @@ mod reset_password;
 mod server_info;
 mod sessions;
 mod sgdb;
+mod snapshots;
 mod uploads;
 
 use std::{net::SocketAddr, sync::Arc};
