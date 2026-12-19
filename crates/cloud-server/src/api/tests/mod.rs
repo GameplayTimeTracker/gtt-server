@@ -5,6 +5,7 @@
 mod admin;
 mod devices;
 mod games;
+mod gc;
 mod hardening;
 mod login_limits;
 mod pairing;
@@ -16,6 +17,7 @@ mod sessions;
 mod sgdb;
 mod snapshots;
 mod storage;
+mod trash;
 mod uploads;
 
 use std::{net::SocketAddr, sync::Arc};

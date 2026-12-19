@@ -15,6 +15,7 @@ pub mod db;
 pub mod devices;
 pub mod error;
 pub mod games;
+pub mod gc;
 pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
@@ -119,7 +120,9 @@ impl AppState {
 
     /// Starts the background work of this state: pruning the rate limits every minute, deleting expired grace rows
     /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), expiring uploads every 10 minutes
-    /// ([`uploads::spawn_expiry`], under its job lock, [`jobs`]), old SGDB cache rows daily
+    /// ([`uploads::spawn_expiry`], under its job lock, [`jobs`]), the admin unlocks that expired a day ago every 10
+    /// minutes, the trash purge and blob GC hourly, retention daily and the orphan sweep daily (each under its own
+    /// job lock, [`gc`], [`retention`]), old SGDB cache rows daily
     /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
     /// ([`games::spawn_verifier`]). `main` aborts them at shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
@@ -127,6 +130,14 @@ impl AppState {
             auth::limits::spawn_pruner(&self.limits),
             oauth::spawn_cleanup(self.db.clone()),
             uploads::spawn_expiry(self.db.clone(), self.blobs.clone()),
+            gc::spawn_unlock_cleanup(self.db.clone()),
+            gc::spawn_purge_and_gc(
+                self.db.clone(),
+                self.blobs.clone(),
+                self.config.trash_retention_days,
+            ),
+            retention::spawn_daily(self.db.clone()),
+            gc::spawn_orphan_sweep(self.db.clone(), self.blobs.clone()),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
         ];
         if let Some(proxy) = &self.sgdb {

@@ -195,7 +195,7 @@ pub(super) struct BlobRow {
     user_id: Uuid,
     sha256: String,
     size: i64,
-    storage_key: Uuid,
+    pub(super) storage_key: Uuid,
     pub(super) unreferenced_since: Option<OffsetDateTime>,
 }
 

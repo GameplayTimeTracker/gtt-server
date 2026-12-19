@@ -117,6 +117,8 @@ pub enum ErrorCode {
     SnapshotsMissingBlobs,
     #[serde(rename = "snapshots.invalid_manifest")]
     SnapshotsInvalidManifest,
+    #[serde(rename = "snapshots.not_in_trash")]
+    SnapshotsNotInTrash,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -170,6 +172,7 @@ impl ErrorCode {
             Self::StorageDiskFull => codes::STORAGE_DISK_FULL,
             Self::SnapshotsMissingBlobs => codes::SNAPSHOTS_MISSING_BLOBS,
             Self::SnapshotsInvalidManifest => codes::SNAPSHOTS_INVALID_MANIFEST,
+            Self::SnapshotsNotInTrash => codes::SNAPSHOTS_NOT_IN_TRASH,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -374,6 +377,11 @@ pub enum ApiError {
     /// A snapshot manifest that breaks a rule ([ADR 0062]). `422`, the reason and the index in `details`.
     #[error("the snapshot manifest is not valid")]
     SnapshotsInvalidManifest(InvalidManifestDetails),
+    /// `:undelete` or `:purge` of a snapshot that is not in the trash ([ADR 0060]). `409`.
+    ///
+    /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+    #[error("the snapshot is not in the trash")]
+    SnapshotsNotInTrash,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -431,7 +439,8 @@ impl ApiError {
             | Self::DeviceRevoked
             | Self::UploadsOffsetMismatch { .. }
             | Self::UploadsNotOpen { .. }
-            | Self::UploadsTooManyOpen => StatusCode::CONFLICT,
+            | Self::UploadsTooManyOpen
+            | Self::SnapshotsNotInTrash => StatusCode::CONFLICT,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -483,6 +492,7 @@ impl ApiError {
             Self::StorageDiskFull => ErrorCode::StorageDiskFull,
             Self::SnapshotsMissingBlobs(_) => ErrorCode::SnapshotsMissingBlobs,
             Self::SnapshotsInvalidManifest(_) => ErrorCode::SnapshotsInvalidManifest,
+            Self::SnapshotsNotInTrash => ErrorCode::SnapshotsNotInTrash,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -659,6 +669,7 @@ mod tests {
             ErrorCode::StorageDiskFull,
             ErrorCode::SnapshotsMissingBlobs,
             ErrorCode::SnapshotsInvalidManifest,
+            ErrorCode::SnapshotsNotInTrash,
             ErrorCode::Internal,
         ] {
             assert_eq!(

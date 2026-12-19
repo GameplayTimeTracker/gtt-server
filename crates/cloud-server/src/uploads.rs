@@ -187,8 +187,8 @@ pub struct ExpiryReport {
 /// ([ADR 0062]) removes it later, because no open upload has it.
 ///
 /// A `completed` row references its blob (`upload_sessions.blob_id`, NO ACTION), and blob GC may delete a blob within
-/// these 7 days: the GC task must delete the `completed` upload rows of each blob that it deletes, in the same
-/// transaction, or the foreign key refuses the delete.
+/// these 7 days: GC deletes the upload rows of each blob that it deletes, in the same transaction
+/// ([`crate::gc::delete_unreferenced`]).
 ///
 /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 /// [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md

@@ -6,7 +6,8 @@
 //!   runs on any connection of the pool, and released with `pg_advisory_unlock` after it. The connection is closed
 //!   instead of going back to the pool, so a job that panics or is aborted mid-run never leaves the lock on a pooled
 //!   connection: Postgres drops a session's locks when the session ends.
-//! - [`spawn`] runs a job at its interval, the first tick at once, with [`MissedTickBehavior::Delay`]. A failed run is
+//! - [`spawn`] runs a job at its interval, the first tick after the job's `first_delay`, with
+//!   [`MissedTickBehavior::Delay`]. A failed run is
 //!   logged and tried again at the next tick, as the M6 jobs are ([`crate::oauth::spawn_cleanup`]).
 //!
 //! # Lock keys
@@ -18,6 +19,10 @@
 //! | Key          | Job                                       |
 //! |--------------|-------------------------------------------|
 //! | `PREFIX + 1` | [`UPLOAD_EXPIRY`]                         |
+//! | `PREFIX + 2` | [`ADMIN_UNLOCK_CLEANUP`]                  |
+//! | `PREFIX + 3` | [`TRASH_PURGE_AND_GC`]                    |
+//! | `PREFIX + 4` | [`RETENTION`]                             |
+//! | `PREFIX + 5` | [`ORPHAN_SWEEP`]                          |
 //!
 //! [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
@@ -29,19 +34,58 @@ use tokio::time::MissedTickBehavior;
 /// The high 32 bits of every job's lock key: `GTT\0`.
 const LOCK_KEY_PREFIX: i64 = 0x4754_5400 << 32;
 
-/// A background job: its name in the log, its advisory lock key and its interval.
+/// A background job: its name in the log, its advisory lock key, its interval and the wait before its first tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Job {
     pub name: &'static str,
     pub lock_key: i64,
     pub interval: Duration,
+    pub first_delay: Duration,
 }
+
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = MINUTE.saturating_mul(60);
+const DAY: Duration = HOUR.saturating_mul(24);
 
 /// The upload expiry ([`crate::uploads::expire`]): every 10 minutes, the first at once.
 pub const UPLOAD_EXPIRY: Job = Job {
     name: "upload expiry",
     lock_key: LOCK_KEY_PREFIX + 1,
-    interval: Duration::from_secs(10 * 60),
+    interval: MINUTE.saturating_mul(10),
+    first_delay: Duration::ZERO,
+};
+
+/// Deleting the admin save unlocks that expired more than a day ago ([`crate::gc::delete_expired_unlocks`]): every 10
+/// minutes, the first at once, as the upload expiry.
+pub const ADMIN_UNLOCK_CLEANUP: Job = Job {
+    name: "admin unlock cleanup",
+    lock_key: LOCK_KEY_PREFIX + 2,
+    interval: MINUTE.saturating_mul(10),
+    first_delay: Duration::ZERO,
+};
+
+/// The trash purge, then blob GC ([`crate::gc::purge_and_collect`]): every hour, the first at once.
+pub const TRASH_PURGE_AND_GC: Job = Job {
+    name: "trash purge and blob GC",
+    lock_key: LOCK_KEY_PREFIX + 3,
+    interval: HOUR,
+    first_delay: Duration::ZERO,
+};
+
+/// Retention for every game ([`crate::retention::run_all`]): daily, the first about 10 minutes after the start.
+pub const RETENTION: Job = Job {
+    name: "retention",
+    lock_key: LOCK_KEY_PREFIX + 4,
+    interval: DAY,
+    first_delay: MINUTE.saturating_mul(10),
+};
+
+/// The orphan sweep ([`crate::gc::sweep_orphans`]): daily, the first about 20 minutes after the start.
+pub const ORPHAN_SWEEP: Job = Job {
+    name: "orphan sweep",
+    lock_key: LOCK_KEY_PREFIX + 5,
+    interval: DAY,
+    first_delay: MINUTE.saturating_mul(20),
 };
 
 /// Runs `work` once under the job's advisory lock. `Ok(None)` when another holder had the lock and `work` did not
@@ -77,15 +121,16 @@ where
     result.map(Some)
 }
 
-/// Runs `work` at the job's interval under its lock ([`run_once`]), the first tick at once. Every failure is logged
-/// and waits for the next tick.
+/// Runs `work` at the job's interval under its lock ([`run_once`]), the first tick after `first_delay`. Every failure
+/// is logged and waits for the next tick.
 pub fn spawn<F, Fut>(pool: PgPool, job: Job, mut work: F) -> tokio::task::JoinHandle<()>
 where
     F: FnMut() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send,
 {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(job.interval);
+        let start = tokio::time::Instant::now() + job.first_delay;
+        let mut interval = tokio::time::interval_at(start, job.interval);
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
@@ -117,11 +162,22 @@ mod tests {
         name: "test",
         lock_key: LOCK_KEY_PREFIX + 1000,
         interval: Duration::from_secs(1),
+        first_delay: Duration::ZERO,
     };
 
     #[test]
     fn the_lock_keys_have_the_gtt_prefix() {
         assert_eq!(UPLOAD_EXPIRY.lock_key, 0x4754_5400_0000_0001);
+        let jobs = [
+            UPLOAD_EXPIRY,
+            ADMIN_UNLOCK_CLEANUP,
+            TRASH_PURGE_AND_GC,
+            RETENTION,
+            ORPHAN_SWEEP,
+        ];
+        for (number, job) in (1..).zip(jobs) {
+            assert_eq!(job.lock_key, LOCK_KEY_PREFIX + number, "{}", job.name);
+        }
     }
 
     db_test! {

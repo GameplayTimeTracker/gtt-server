@@ -1,4 +1,4 @@
-//! Snapshots ([ADR 0062], [ADR 0060]): the commit and the reads that a desktop uses.
+//! Snapshots ([ADR 0062], [ADR 0060]): the commit, the reads that a desktop uses, and the trash.
 //!
 //! - `POST /api/v1/user-games/{id}/snapshots` ([`commit`]): a device with `can_upload`. The checks, in this order: the
 //!   user game is the caller's and not deleted (else `404`); [`check_manifest`] (`422 snapshots.invalid_manifest`);
@@ -15,6 +15,9 @@
 //! - `GET /api/v1/snapshots/{id}` ([`manifest`]): the session, or a device with `can_download`. The snapshot and its
 //!   files, ordered by path (byte order, `COLLATE "C"`). A snapshot in the trash is `404` here: only the trash list
 //!   shows it.
+//! - `DELETE /api/v1/snapshots/{id}` ([`delete`]), `POST /api/v1/snapshots/{id}:undelete` and `…:purge` ([`action`]),
+//!   `GET /api/v1/snapshots/trash` ([`trash`]): the cookie only. Each action locks the snapshot row first, so a
+//!   delete, an undelete, a purge and the purge job on one snapshot take turns.
 //!
 //! Choices that the ADRs leave open:
 //!
@@ -44,7 +47,8 @@ use axum::{
 use protocol::{
     InvalidManifestDetails, ManifestProblem, MissingBlobsDetails, SNAPSHOT_LIST_DEFAULT_LIMIT,
     SNAPSHOT_LIST_MAX_LIMIT, Sha256, Snapshot, SnapshotFile, SnapshotListPage, SnapshotListQuery,
-    SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, WireTime, check_manifest,
+    SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, TrashList, TrashedSnapshot, WireTime,
+    check_manifest,
 };
 use serde::Deserialize;
 use sqlx::{PgConnection, Row, postgres::PgRow};
@@ -57,7 +61,7 @@ use crate::{
         ApiJson,
         sessions::{decode_cursor, encode_cursor},
     },
-    auth::{AuthAnyDownload, CanUpload, RequireDevice},
+    auth::{AuthAnyDownload, AuthUser, CanUpload, RequireDevice},
     error::{ApiError, FieldError},
 };
 
@@ -210,24 +214,85 @@ pub async fn commit(
         return Ok(committed(StatusCode::OK, stored));
     }
 
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    let inserted = insert_snapshot(
+        &mut tx,
+        &NewSnapshot {
+            user_id,
+            user_game_id,
+            device_id,
+            client_snapshot_id: body.client_snapshot_id,
+            trigger: body.trigger,
+            created_at: body.created_at,
+            files: &files,
+        },
+    )
+    .await?;
+    let Some(snapshot) = inserted else {
+        // A concurrent commit of the same key won; it has committed, so this statement sees its row.
+        tx.rollback().await?;
+        let stored = stored_by_key(&mut conn, device_id, body.client_snapshot_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::internal(anyhow::anyhow!("a conflicting snapshot is not visible"))
+            })?;
+        return Ok(committed(StatusCode::OK, stored));
+    };
+    tx.commit().await?;
+    drop(conn);
+
+    // Retention for this game, in its own transaction ([ADR 0062] § The commit). Its failure does not fail the commit.
+    if let Err(error) = crate::retention::run_for_game(state.db(), user_game_id).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            %user_game_id,
+            "retention after a snapshot commit failed"
+        );
+    }
+    Ok(committed(StatusCode::CREATED, snapshot))
+}
+
+/// A snapshot to insert ([`insert_snapshot`]): the commit's checked input.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewSnapshot<'a> {
+    pub user_id: Uuid,
+    pub user_game_id: Uuid,
+    pub device_id: Uuid,
+    pub client_snapshot_id: Uuid,
+    pub trigger: SnapshotTrigger,
+    pub created_at: WireTime,
+    /// Passed [`check_manifest`].
+    pub files: &'a [SnapshotFile],
+}
+
+/// The blob part of the commit and the insert, in the caller's transaction ([ADR 0062] § The commit, § Blob GC ›
+/// Locking): locks the user's blobs that the manifest names (`FOR UPDATE`, in ID order), answers
+/// `snapshots.missing_blobs` for a hash without a locked row and `snapshots.invalid_manifest` with `size_mismatch` for
+/// a size other than the blob's, clears the locked blobs' `unreferenced_since`, and inserts the snapshot and its
+/// entries. `None` when a snapshot with the same `(device_id, client_snapshot_id)` exists (the caller rolls back and
+/// answers the stored one). The handler and the GC race tests call this function.
+pub(crate) async fn insert_snapshot(
+    conn: &mut PgConnection,
+    new: &NewSnapshot<'_>,
+) -> Result<Option<Snapshot>, ApiError> {
     // Every hash once, in the order of the manifest.
     let mut seen = HashSet::new();
-    let hashes: Vec<&str> = files
+    let hashes: Vec<&str> = new
+        .files
         .iter()
         .map(|file| file.sha256.as_str())
         .filter(|hash| seen.insert(*hash))
         .collect();
 
-    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     // The locked rows are the truth ([ADR 0062] § Blob GC › Locking): GC skips a locked blob, and a blob that GC
     // deleted first has no row here.
     let locked: HashMap<String, (Uuid, i64)> = sqlx::query_as::<_, (Uuid, String, i64)>(
         "SELECT id, sha256::text, size FROM blobs WHERE user_id = $1 AND sha256 = ANY($2::bpchar[])
          ORDER BY id FOR UPDATE",
     )
-    .bind(user_id)
+    .bind(new.user_id)
     .bind(&hashes)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?
     .into_iter()
     .map(|(id, sha256, size)| (sha256, (id, size)))
@@ -243,9 +308,9 @@ pub async fn commit(
             missing,
         }));
     }
-    let mut blob_ids = Vec::with_capacity(files.len());
+    let mut blob_ids = Vec::with_capacity(new.files.len());
     let mut total_size: u128 = 0;
-    for (index, file) in files.iter().enumerate() {
+    for (index, file) in new.files.iter().enumerate() {
         let &(blob_id, size) = locked
             .get(file.sha256.as_str())
             .ok_or_else(|| ApiError::internal(anyhow::anyhow!("a locked blob went missing")))?;
@@ -266,7 +331,7 @@ pub async fn commit(
         "UPDATE blobs SET unreferenced_since = NULL WHERE id = ANY($1) AND unreferenced_since IS NOT NULL",
     )
     .bind(&referenced)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
 
     let snapshot_id = Uuid::now_v7();
@@ -279,31 +344,25 @@ pub async fn commit(
          RETURNING id",
     )
     .bind(snapshot_id)
-    .bind(user_id)
-    .bind(user_game_id)
-    .bind(device_id)
-    .bind(body.client_snapshot_id)
-    .bind(body.trigger.as_str())
+    .bind(new.user_id)
+    .bind(new.user_game_id)
+    .bind(new.device_id)
+    .bind(new.client_snapshot_id)
+    .bind(new.trigger.as_str())
     // At most MANIFEST_MAX_FILES, so it fits.
-    .bind(i32::try_from(files.len()).unwrap_or(i32::MAX))
+    .bind(i32::try_from(new.files.len()).unwrap_or(i32::MAX))
     .bind(total_size)
-    .bind(OffsetDateTime::from(body.created_at))
-    .fetch_optional(&mut *tx)
+    .bind(OffsetDateTime::from(new.created_at))
+    .fetch_optional(&mut *conn)
     .await?;
     if inserted.is_none() {
-        // A concurrent commit of the same key won; it has committed, so this statement sees its row.
-        tx.rollback().await?;
-        let stored = stored_by_key(&mut conn, device_id, body.client_snapshot_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::internal(anyhow::anyhow!("a conflicting snapshot is not visible"))
-            })?;
-        return Ok(committed(StatusCode::OK, stored));
+        return Ok(None);
     }
 
-    if !files.is_empty() {
-        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        let mtimes: Vec<OffsetDateTime> = files
+    if !new.files.is_empty() {
+        let paths: Vec<&str> = new.files.iter().map(|file| file.path.as_str()).collect();
+        let mtimes: Vec<OffsetDateTime> = new
+            .files
             .iter()
             .map(|file| OffsetDateTime::from(file.mtime))
             .collect();
@@ -316,26 +375,14 @@ pub async fn commit(
         .bind(&paths)
         .bind(&blob_ids)
         .bind(&mtimes)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
     let row = sqlx::query(concat!(select_snapshots!(), " WHERE s.id = $1"))
         .bind(snapshot_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-    let snapshot = snapshot_from_row(&row)?;
-    tx.commit().await?;
-    drop(conn);
-
-    // Retention for this game, in its own transaction ([ADR 0062] § The commit). Its failure does not fail the commit.
-    if let Err(error) = crate::retention::run_for_game(state.db(), user_game_id).await {
-        tracing::error!(
-            error = format!("{error:#}"),
-            %user_game_id,
-            "retention after a snapshot commit failed"
-        );
-    }
-    Ok(committed(StatusCode::CREATED, snapshot))
+    snapshot_from_row(&row).map(Some)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -449,4 +496,143 @@ pub async fn manifest(
     .collect::<Result<Vec<_>, ApiError>>()?;
     tx.commit().await?;
     Ok(Json(SnapshotManifest { snapshot, files }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The trash
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What the trash actions know of a snapshot of the caller: whether it is in the trash. The row is locked for the
+/// rest of the transaction. `None` (answered `404`) when the snapshot is not the user's, or its user game is deleted.
+async fn lock_own_snapshot(
+    conn: &mut PgConnection,
+    snapshot_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<bool>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.deleted_at IS NOT NULL FROM save_snapshots s
+         JOIN user_games ug ON ug.id = s.user_game_id AND ug.deleted_at IS NULL
+         WHERE s.id = $1 AND s.user_id = $2
+         FOR UPDATE OF s",
+    )
+    .bind(snapshot_id)
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// `DELETE /api/v1/snapshots/{id}` (cookie): moves the snapshot to the trash. `204`, also when it is in the trash
+/// already (its `deleted_at` stays).
+pub async fn delete(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(target): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    if target.contains(':') {
+        return Err(ApiError::NotFound);
+    }
+    let snapshot_id = parse_id(&target)?;
+    let mut tx = state.db().begin().await?;
+    let in_trash = lock_own_snapshot(&mut tx, snapshot_id, user.user.id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !in_trash {
+        sqlx::query("UPDATE save_snapshots SET deleted_at = now() WHERE id = $1")
+            .bind(snapshot_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/snapshots/{id}:undelete` and `POST /api/v1/snapshots/{id}:purge` (cookie). Any other suffix is
+/// `404`.
+///
+/// - `:undelete`: clears `deleted_at` and sets `kept`, so retention never expires it again ([ADR 0062] § The trash).
+///   `200` and the [`Snapshot`].
+/// - `:purge`: deletes it for good ([`crate::gc::purge_snapshots`]). `204`.
+///
+/// A live snapshot is `409 snapshots.not_in_trash` for both.
+pub async fn action(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(target): Path<String>,
+) -> Result<Response, ApiError> {
+    let (id, undelete) = if let Some(id) = target.strip_suffix(":undelete") {
+        (id, true)
+    } else if let Some(id) = target.strip_suffix(":purge") {
+        (id, false)
+    } else {
+        return Err(ApiError::NotFound);
+    };
+    let snapshot_id = parse_id(id)?;
+    let mut tx = state.db().begin().await?;
+    let in_trash = lock_own_snapshot(&mut tx, snapshot_id, user.user.id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !in_trash {
+        return Err(ApiError::SnapshotsNotInTrash);
+    }
+    if undelete {
+        sqlx::query("UPDATE save_snapshots SET deleted_at = NULL, kept = true WHERE id = $1")
+            .bind(snapshot_id)
+            .execute(&mut *tx)
+            .await?;
+        let row = sqlx::query(concat!(select_snapshots!(), " WHERE s.id = $1"))
+            .bind(snapshot_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let snapshot = snapshot_from_row(&row)?;
+        tx.commit().await?;
+        Ok(Json(snapshot).into_response())
+    } else {
+        crate::gc::purge_snapshots(&mut tx, &[snapshot_id]).await?;
+        tx.commit().await?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+}
+
+/// `GET /api/v1/snapshots/trash` (cookie): every snapshot in the user's trash, the latest deletion first (ties by ID,
+/// newest first), each with its game's display name and its purge time (`deleted_at` plus
+/// `GTT_TRASH_RETENTION_DAYS`). Snapshots of a deleted user game are left out, as every route answers them `404`.
+pub async fn trash(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<TrashList>, ApiError> {
+    let rows = sqlx::query(concat!(
+        select_snapshots!(),
+        " JOIN user_games ug ON ug.id = s.user_game_id AND ug.deleted_at IS NULL
+         WHERE s.user_id = $1 AND s.deleted_at IS NOT NULL
+         ORDER BY s.deleted_at DESC, s.id DESC"
+    ))
+    .bind(user.user.id)
+    .fetch_all(state.db())
+    .await?;
+    // The display name is not in `select_snapshots!`; a second column list would duplicate it, so it comes by ID.
+    let names: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, display_name FROM user_games WHERE user_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user.user.id)
+    .fetch_all(state.db())
+    .await?
+    .into_iter()
+    .collect();
+    let keep_for = time::Duration::days(i64::from(state.config().trash_retention_days));
+    let snapshots = rows
+        .iter()
+        .map(|row| {
+            let snapshot = snapshot_from_row(row)?;
+            let deleted_at: OffsetDateTime = row.try_get("deleted_at")?;
+            Ok(TrashedSnapshot {
+                game_display_name: names
+                    .get(&snapshot.user_game_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                purge_at: wire_time(deleted_at + keep_for)?,
+                snapshot,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(Json(TrashList { snapshots }))
 }

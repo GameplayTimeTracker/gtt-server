@@ -33,11 +33,11 @@ pub(super) fn file(path: &str, content: &[u8]) -> Value {
     json!({ "path": path, "sha256": sha(content), "size": content.len(), "mtime": MTIME })
 }
 
-fn body(key: Uuid, created_at: &str, files: Vec<Value>) -> Value {
+pub(super) fn body(key: Uuid, created_at: &str, files: Vec<Value>) -> Value {
     json!({ "client_snapshot_id": key, "created_at": created_at, "trigger": "auto", "files": files })
 }
 
-fn id_of(reply: &Reply) -> Uuid {
+pub(super) fn id_of(reply: &Reply) -> Uuid {
     reply.json["id"].as_str().unwrap().parse().unwrap()
 }
 
@@ -60,7 +60,7 @@ impl Server {
             .unwrap()
     }
 
-    async fn commit(&self, access: &str, user_game: Uuid, body: Value) -> Reply {
+    pub(super) async fn commit(&self, access: &str, user_game: Uuid, body: Value) -> Reply {
         self.post(&snapshots_uri(user_game), body)
             .bearer(access)
             .send()
@@ -454,6 +454,12 @@ db_test! {
         let server = Server::uploads(pool);
         let (_, cookie, tokens, game) = server.alice_game().await;
         let other = server.new_user_game(&tokens.access, "Celeste").await;
+        // Keep every auto snapshot: the default auto policy (newer than 30 days) would move these old ones to the
+        // trash after each commit.
+        sqlx::query("UPDATE user_games SET auto_keep_days = NULL")
+            .execute(server.pool())
+            .await
+            .unwrap();
         let mut ids = Vec::new();
         for at in ["2024-06-01T10:00:00Z", "2024-06-03T10:00:00Z", "2024-06-02T10:00:00Z", "2024-06-02T10:00:00Z", "2024-06-04T10:00:00Z"] {
             ids.push(server.commit_new(&tokens.access, game, at, vec![]).await);
