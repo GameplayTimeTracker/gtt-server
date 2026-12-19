@@ -34,6 +34,36 @@ SGDB, and pairing end to end against the real desktop.
 - Web UI: browse snapshots, download as zip.
 - Admin save access behind the confirmation string, with audit logging.
 
+**Done.** The save sync types come from `gtt-common` `v0.2.1`, and `server-info` says `save_storage: true`
+([ADR 0059](docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md)). Every save route
+with its auth, CSRF group, body limit and error codes, upload chunks of 4 MiB within the request timeouts, and a stall
+timeout for downloads ([ADR 0060](docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md)).
+Migration `0003` with the save tables and the 10 GiB quota for existing users, the blob store on a data volume that
+every replica shares, resumable tus-style uploads with the hash state in Postgres, chunks read before the row lock, the
+last chunk completing the upload, and quota reservations under a user lock
+([ADR 0061](docs/decisions/0061-uploads-the-blob-store-and-quotas.md)). The snapshot commit with the shared path rules,
+retention into the trash with kept snapshots, trash restore and purge, blob GC with the 24-hour grace period that a
+`blobs:check` refreshes, the orphan sweep, jobs that one replica runs at a time, and a test that races a commit against
+GC in both orders ([ADR 0062](docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md)). Blob downloads with a
+single range and archives streamed by a stored-zip writer of our own with Zip64, because `async_zip` writes Zip64
+descriptors that `unzip` refuses, with headers that never render a save
+([ADR 0063](docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md)). Quotas and storage per user for
+admins, moved from S2, and admin save access behind the typed confirmation, with an unlock per admin and an audit row
+for each unlock and download ([ADR 0064](docs/decisions/0064-admin-storage-quotas-and-save-access.md)). The web UI's
+saves, trash, retention, admin storage and admin save access pages
+([ADR 0065](docs/decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md)). The per-device upload and
+download permissions are enforced, and one table-driven test checks every save route for each kind of caller. A
+security review of the whole milestone closed its gaps
+([ADR 0066](docs/decisions/0066-s1-security-review-decisions.md)): the manifest check runs in linear memory, behind
+commit slots; snapshot entries count against the quota; a failed commit never deletes a file that a row may name; a
+dropped request cannot cut a chunk write in half; blob downloads have slots per user; the free-space check counts every
+open upload; and paths whose look-alike characters map to a traversal are refused. Not tested: several replicas
+sharing one data volume (the jobs' locks and the hash state in Postgres are built for it, but no test runs two server
+processes), a real reverse proxy in front of large uploads and downloads (buffering, its own timeouts), uploads and
+downloads of several GiB over a real network (the zip writer was checked by hand with a 4.5 GB entry), a slow line
+below about 1.1 Mbit/s with smaller chunks, a full data volume in the middle of a write, the archives in Windows
+extractors, and the desktop side of the protocol, which comes with D1.
+
 ## S2: Social and polish
 
 **Needs:** C2 (the wire types of presence, profiles, rankings and the SGDB asset routes). The desktop side is D2.
