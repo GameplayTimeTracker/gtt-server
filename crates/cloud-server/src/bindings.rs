@@ -16,15 +16,16 @@ use protocol::{
     AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
     DailyStatsQuery, Device, DevicePatch, GameSeconds, GameTotals, GameTotalsQuery, Platform,
     RegistrationMode, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
-    SessionSource, SourceSeconds, Totals, UserGame, UserGameDetail, Visibility,
+    SessionSource, SourceSeconds, StorageUsage, Totals, UserGame, UserGameDetail, Visibility,
 };
 
 use crate::{
     api::types::{
-        AdminUser, ChangePasswordRequest, CreateInviteRequest, CreateUserRequest, CreatedInvite,
-        InviteInfo, InviteStatus, LoginRequest, PasswordResetRequest, RegisterRequest,
-        RegistrationSettings, RoleInfo, SessionInfo, SetRolesRequest, SetupRequest,
-        UpdateMeRequest, UpdateUserRequest, User, UserRef,
+        AdminStorage, AdminUser, ChangePasswordRequest, CreateInviteRequest, CreateUserRequest,
+        CreatedInvite, InviteInfo, InviteStatus, LoginRequest, PasswordResetRequest,
+        RegisterRequest, RegistrationSettings, RoleInfo, SessionInfo, SetQuotaRequest,
+        SetRolesRequest, SetupRequest, UpdateMeRequest, UpdateUserRequest, User, UserRef,
+        UserStorage,
     },
     error::{ErrorBody, ErrorCode, FieldError},
 };
@@ -86,6 +87,11 @@ fn types() -> Types {
         .register::<DailyStats>()
         .register::<DailyStatsDay>()
         .register::<GameSeconds>()
+        // S1 ([ADR 0064]): storage use and quotas.
+        .register::<StorageUsage>()
+        .register::<UserStorage>()
+        .register::<AdminStorage>()
+        .register::<SetQuotaRequest>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

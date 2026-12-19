@@ -17,6 +17,9 @@
 //! | `PATCH /api/v1/admin/users/{id}`               | `users.manage`                   | [`admin::update_user`]      |
 //! | `PUT /api/v1/admin/users/{id}/roles`           | `users.manage`                   | [`admin::set_roles`]        |
 //! | `POST /api/v1/admin/users/{id}/password-reset` | `users.manage`                   | [`admin::reset_password`]   |
+//! | `GET /api/v1/me/storage`                       | session or bearer                | [`storage::me`]             |
+//! | `GET /api/v1/admin/storage`                    | `storage.view`                   | [`storage::admin_overview`] |
+//! | `PUT /api/v1/admin/users/{id}/quota`           | `users.manage`                   | [`storage::set_quota`]      |
 //! | `GET /api/v1/admin/roles`                      | `users.manage`                   | [`admin::list_roles`]       |
 //! | `GET /api/v1/admin/invites`                    | `users.manage`                   | [`admin::list_invites`]     |
 //! | `POST /api/v1/admin/invites`                   | `users.manage`                   | [`admin::create_invite`]    |
@@ -70,6 +73,7 @@ pub mod setup;
 pub mod sgdb;
 pub mod snapshots;
 pub mod stats;
+pub mod storage;
 pub mod types;
 pub mod uploads;
 
@@ -123,6 +127,8 @@ fn session_routes(state: AppState) -> Router<AppState> {
             "/api/v1/admin/users/{id}/password-reset",
             post(admin::reset_password),
         )
+        .route("/api/v1/admin/storage", get(storage::admin_overview))
+        .route("/api/v1/admin/users/{id}/quota", put(storage::set_quota))
         .route("/api/v1/admin/roles", get(admin::list_roles))
         .route(
             "/api/v1/admin/invites",
@@ -173,6 +179,7 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         // `{target}` is `<local_game_id>:map`; the handler takes the suffix off.
         .route("/api/v1/devices/me/games/{target}", post(games::map))
         .route("/api/v1/user-games", get(games::list))
+        .route("/api/v1/me/storage", get(storage::me))
         .route(
             "/api/v1/sessions:batch",
             post(sessions::batch).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),

@@ -15,6 +15,7 @@ mod server_info;
 mod sessions;
 mod sgdb;
 mod snapshots;
+mod storage;
 mod uploads;
 
 use std::{net::SocketAddr, sync::Arc};

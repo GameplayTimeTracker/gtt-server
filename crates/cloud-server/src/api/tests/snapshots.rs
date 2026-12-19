@@ -29,7 +29,7 @@ fn manifest_uri(snapshot: impl std::fmt::Display) -> String {
 }
 
 /// One manifest file for `content`.
-fn file(path: &str, content: &[u8]) -> Value {
+pub(super) fn file(path: &str, content: &[u8]) -> Value {
     json!({ "path": path, "sha256": sha(content), "size": content.len(), "mtime": MTIME })
 }
 
@@ -43,7 +43,7 @@ fn id_of(reply: &Reply) -> Uuid {
 
 impl Server {
     /// A new unidentified user game, mapped by this device.
-    async fn new_user_game(&self, access: &str, name: &str) -> Uuid {
+    pub(super) async fn new_user_game(&self, access: &str, name: &str) -> Uuid {
         let reply = self
             .post(
                 &format!("/api/v1/devices/me/games/{}:map", Uuid::now_v7()),
@@ -68,7 +68,7 @@ impl Server {
     }
 
     /// Commits and checks the `201`; returns the snapshot ID.
-    async fn commit_new(
+    pub(super) async fn commit_new(
         &self,
         access: &str,
         user_game: Uuid,
@@ -82,7 +82,7 @@ impl Server {
         id_of(&reply)
     }
 
-    async fn set_device_flag(&self, device: Uuid, column: &str, value: bool) {
+    pub(super) async fn set_device_flag(&self, device: Uuid, column: &str, value: bool) {
         let sql = match column {
             "can_upload" => "UPDATE devices SET can_upload = $2 WHERE id = $1",
             _ => "UPDATE devices SET can_download = $2 WHERE id = $1",
@@ -95,7 +95,7 @@ impl Server {
             .unwrap();
     }
 
-    async fn trash(&self, snapshot: Uuid) {
+    pub(super) async fn trash(&self, snapshot: Uuid) {
         sqlx::query("UPDATE save_snapshots SET deleted_at = now() WHERE id = $1")
             .bind(snapshot)
             .execute(self.pool())
@@ -104,7 +104,7 @@ impl Server {
     }
 
     /// Alice with a device, a cookie and a user game.
-    async fn alice_game(&self) -> (Uuid, String, Tokens, Uuid) {
+    pub(super) async fn alice_game(&self) -> (Uuid, String, Tokens, Uuid) {
         let (alice, cookie) = self.logged_in("alice@example.com", "alice").await;
         let tokens = self.pair(&cookie, None).await;
         let game = self.new_user_game(&tokens.access, "Hades").await;

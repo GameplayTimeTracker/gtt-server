@@ -76,7 +76,7 @@ impl Server {
             .bearer(access)
     }
 
-    async fn create(&self, access: &str, content: &[u8]) -> Reply {
+    pub(super) async fn create(&self, access: &str, content: &[u8]) -> Reply {
         self.create_call(access, &sha(content), content.len() as u64)
             .send()
             .await
@@ -130,7 +130,7 @@ impl Server {
         .unwrap()
     }
 
-    async fn blob_content(&self, id: Uuid) -> Vec<u8> {
+    pub(super) async fn blob_content(&self, id: Uuid) -> Vec<u8> {
         let key = self.blob_row(id).await.storage_key;
         read_all(self.state.blobs().open_blob(key, 0, None).await.unwrap())
             .await
@@ -151,7 +151,7 @@ impl Server {
         ids
     }
 
-    async fn set_quota(&self, user: Uuid, quota: Option<i64>) {
+    pub(super) async fn set_quota(&self, user: Uuid, quota: Option<i64>) {
         sqlx::query("UPDATE users SET storage_quota_bytes = $2 WHERE id = $1")
             .bind(user)
             .bind(quota)

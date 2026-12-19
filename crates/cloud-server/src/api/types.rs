@@ -223,3 +223,62 @@ pub struct CreatedInvite {
 pub struct RegistrationSettings {
     pub mode: protocol::RegistrationMode,
 }
+
+/// One user's storage, for the admin pages: a row of `GET /api/v1/admin/storage`, and the answer of
+/// `PUT /api/v1/admin/users/{id}/quota` ([ADR 0064]). Sizes are bytes, below 2^53, so a TypeScript `number`.
+///
+/// [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UserStorage {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub is_active: bool,
+    /// `null` is unlimited.
+    #[specta(type = Option<u32>)]
+    pub quota_bytes: Option<u64>,
+    /// The sizes of the user's stored blobs.
+    #[specta(type = u32)]
+    pub used_bytes: u64,
+    /// The declared sizes of the user's open uploads that have not expired.
+    #[specta(type = u32)]
+    pub reserved_bytes: u64,
+    /// The user's snapshots that are not in the trash.
+    #[specta(type = u32)]
+    pub snapshot_count: u64,
+    /// The user's snapshots in the trash.
+    #[specta(type = u32)]
+    pub trashed_snapshot_count: u64,
+}
+
+/// `GET /api/v1/admin/storage`: every user, largest use first, the totals, and the data volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct AdminStorage {
+    /// By `used_bytes`, largest first, then by username.
+    pub users: Vec<UserStorage>,
+    #[specta(type = u32)]
+    pub total_used_bytes: u64,
+    #[specta(type = u32)]
+    pub total_reserved_bytes: u64,
+    #[specta(type = u32)]
+    pub volume_free_bytes: u64,
+    #[specta(type = u32)]
+    pub volume_total_bytes: u64,
+}
+
+/// `PUT /api/v1/admin/users/{id}/quota`: 0 to 2^53 - 1 bytes, or `null` for unlimited. The field is required.
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct SetQuotaRequest {
+    #[serde(deserialize_with = "required_nullable")]
+    #[specta(type = Option<u32>)]
+    pub quota_bytes: Option<i64>,
+}
+
+/// Makes a missing field an error, where a plain `Option` would read it as `null` (unlimited).
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}

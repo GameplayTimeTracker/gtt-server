@@ -77,12 +77,13 @@ use crate::{
 const LOCK_USER: &str = "SELECT storage_quota_bytes FROM users WHERE id = $1 FOR UPDATE";
 
 /// The open uploads that count (not past `expires_at`): their number and their declared sizes.
-const OPEN_UPLOADS: &str =
+pub(crate) const OPEN_UPLOADS: &str =
     "SELECT count(*), coalesce(sum(expected_size), 0)::bigint FROM upload_sessions
      WHERE user_id = $1 AND status = 'open' AND expires_at > now()";
 
 /// The sizes of the user's stored blobs.
-const USED_BYTES: &str = "SELECT coalesce(sum(size), 0)::bigint FROM blobs WHERE user_id = $1";
+pub(crate) const USED_BYTES: &str =
+    "SELECT coalesce(sum(size), 0)::bigint FROM blobs WHERE user_id = $1";
 
 /// The tus version check of the upload routes ([ADR 0061] § Expiry and the tus headers), before anything else: a
 /// request may leave `Tus-Resumable` out; another value than `1.0.0` is `412 uploads.tus_version`.
