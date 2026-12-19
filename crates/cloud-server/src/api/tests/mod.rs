@@ -14,6 +14,7 @@ mod pairing;
 mod quota;
 mod register;
 mod reset_password;
+mod save_permissions;
 mod server_info;
 mod sessions;
 mod sgdb;
