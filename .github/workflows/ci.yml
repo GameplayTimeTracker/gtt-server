@@ -19,15 +19,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Clippy and the tests in parallel, each on its own runner. They compile different artifacts
+  # (clippy only checks), so in one job the workspace was compiled twice in a row. Each task keeps
+  # its own cache for the same reason.
   rust:
+    name: rust ${{ matrix.task }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [clippy, test]
     # The server runs on Linux only.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     # The Postgres of the cloud-server DB tests (ADR 0036): the image and the test-only credentials
     # of docker/compose.test.yml. Without DATABASE_URL the DB tests are ignored (crates/cloud-server/build.rs).
+    # Only the tests connect to it; an empty image starts no service.
     services:
       postgres:
-        image: postgres:17.12-bookworm
+        image: ${{ matrix.task == 'test' && 'postgres:17.12-bookworm' || '' }}
         env:
           POSTGRES_USER: gtt_test
           POSTGRES_PASSWORD: gtt_test # test-only
@@ -37,7 +46,8 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U gtt_test -d gtt_test"
           --health-interval 2s --health-timeout 5s --health-retries 15
-    # Job-wide, so clippy and the tests build cloud-server with the same cfg. Empty counts as unset.
+    # In both tasks, so clippy checks the cfg that the tests build (crates/cloud-server/build.rs reads
+    # only whether it is set). Empty counts as unset.
     env:
       DATABASE_URL: postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test
     steps:
@@ -49,11 +59,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: ${{ matrix.task == 'clippy' && 'rustfmt, clippy' || '' }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: check-${{ runner.os }}
+          shared-key: ${{ matrix.task }}-${{ runner.os }}
           # A pull request from a fork may read the cache but does not write it.
           save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
@@ -62,12 +72,15 @@ jobs:
         run: mkdir -p apps/cloud-web/dist
 
       - name: cargo fmt
+        if: matrix.task == 'clippy'
         run: cargo fmt --all --check
 
       - name: cargo clippy
+        if: matrix.task == 'clippy'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
+        if: matrix.task == 'test'
         run: cargo test --workspace --locked
 
   web:
