@@ -14,6 +14,7 @@ mod reset_password;
 mod server_info;
 mod sessions;
 mod sgdb;
+mod uploads;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -149,6 +150,7 @@ impl Server {
             csrf: true,
             headers: Vec::new(),
             raw_body: None,
+            content_type: None,
         }
     }
 
@@ -239,9 +241,18 @@ struct Call {
     csrf: bool,
     headers: Vec<(&'static str, String)>,
     raw_body: Option<Body>,
+    /// The `Content-Type` of a raw body: `None` is `application/json`, `Some(None)` sends none.
+    content_type: Option<Option<String>>,
 }
 
 impl Call {
+    /// Sends a raw body with this `Content-Type` (`None`: no header).
+    fn raw_body_as(mut self, body: Body, content_type: Option<&str>) -> Self {
+        self.raw_body = Some(body);
+        self.content_type = Some(content_type.map(str::to_owned));
+        self
+    }
+
     /// Adds a request header.
     fn header(mut self, name: &'static str, value: &str) -> Self {
         self.headers.push((name, value.to_owned()));
@@ -307,7 +318,13 @@ impl Call {
         }
         let body = match (self.raw_body, self.body) {
             (Some(raw), _) => {
-                request = request.header(header::CONTENT_TYPE, "application/json");
+                let content_type = match self.content_type {
+                    None => Some("application/json".to_owned()),
+                    Some(content_type) => content_type,
+                };
+                if let Some(content_type) = content_type {
+                    request = request.header(header::CONTENT_TYPE, content_type);
+                }
                 raw
             }
             (None, Some(body)) => {

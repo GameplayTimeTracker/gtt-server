@@ -40,6 +40,11 @@
 //! | `GET /api/v1/stats/games`                      | session                          | [`stats::game_totals`]      |
 //! | `GET /api/v1/sgdb/search?term=`                | session or bearer                | [`sgdb::search`]            |
 //! | `GET /api/v1/sgdb/games/{sgdb_id}`             | session or bearer                | [`sgdb::game`]              |
+//! | `POST /api/v1/uploads`                         | bearer, `can_upload`             | [`uploads::create`]         |
+//! | `PATCH /api/v1/uploads/{id}`                   | bearer, `can_upload`             | [`uploads::append`]         |
+//! | `HEAD /api/v1/uploads/{id}`                    | bearer, `can_upload`             | [`uploads::head`]           |
+//! | `POST /api/v1/uploads/{id}/complete`           | bearer, `can_upload`             | [`uploads::complete`]       |
+//! | `POST /api/v1/blobs:check`                     | bearer, `can_upload`             | [`uploads::check`]          |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -62,6 +67,7 @@ pub mod setup;
 pub mod sgdb;
 pub mod stats;
 pub mod types;
+pub mod uploads;
 
 use axum::{
     Router,
@@ -166,6 +172,27 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/sessions:delete", post(sessions::delete))
         .route("/api/v1/sgdb/search", get(sgdb::search))
         .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
+        // The tus routes (ADR 0061): the version check first; `Tus-Resumable` on every answer comes from
+        // `request_context::layer`. A chunk is read by the handler itself, up to the chunk size.
+        .route(
+            "/api/v1/uploads",
+            post(uploads::create).layer(middleware::from_fn(uploads::require_tus_version)),
+        )
+        .route(
+            "/api/v1/uploads/{id}",
+            patch(uploads::append)
+                .head(uploads::head)
+                .layer(DefaultBodyLimit::max(hardening::UPLOAD_CHUNK_LIMIT))
+                .layer(middleware::from_fn(uploads::require_tus_version)),
+        )
+        .route(
+            "/api/v1/uploads/{id}/complete",
+            post(uploads::complete).layer(middleware::from_fn(uploads::require_tus_version)),
+        )
+        .route(
+            "/api/v1/blobs:check",
+            post(uploads::check).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),
+        )
         .route_layer(middleware::from_fn_with_state(
             state,
             csrf::require_allowing_bearer,
@@ -200,6 +227,23 @@ pub(crate) fn body_rejection(error: BytesRejection) -> ApiError {
     if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
         ApiError::TooLarge
     } else if is_body_timeout(&error) {
+        ApiError::Timeout
+    } else {
+        ApiError::field("body", FieldError::InvalidBody)
+    }
+}
+
+/// A body that a handler read itself (an upload chunk) and could not: over the limit `413 request.too_large`,
+/// stalled `408 request.timeout`, anything else `422` with `{ "body": "validation.invalid_body" }`.
+pub(crate) fn body_read_error(error: &(dyn std::error::Error + 'static)) -> ApiError {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if error.is::<http_body_util::LengthLimitError>() {
+            return ApiError::TooLarge;
+        }
+        current = error.source();
+    }
+    if is_body_timeout(error) {
         ApiError::Timeout
     } else {
         ApiError::field("body", FieldError::InvalidBody)

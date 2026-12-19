@@ -18,6 +18,7 @@ pub mod games;
 pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
+pub mod jobs;
 pub mod oauth;
 pub mod request_context;
 pub mod reset_password;
@@ -28,6 +29,7 @@ pub mod stats;
 pub mod storage;
 #[cfg(test)]
 mod testing;
+pub mod uploads;
 pub mod users;
 mod web;
 
@@ -63,6 +65,8 @@ pub struct AppState {
     assets: web::SharedAssets,
     /// The files of blobs and uploads: a [`LocalBlobStore`] on `GTT_DATA_DIR` ([`storage`]).
     blobs: Arc<dyn BlobStore>,
+    /// The chunk slots of this replica ([`uploads::ChunkSlots`]).
+    chunk_slots: Arc<uploads::ChunkSlots>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
@@ -88,6 +92,7 @@ impl AppState {
             limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
             blobs,
+            chunk_slots: Arc::default(),
             sgdb: None,
             proxy_warning_sent: Arc::default(),
         }
@@ -112,13 +117,15 @@ impl AppState {
     }
 
     /// Starts the background work of this state: pruning the rate limits every minute, deleting expired grace rows
-    /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), old SGDB cache rows daily
+    /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), expiring uploads every 10 minutes
+    /// ([`uploads::spawn_expiry`], under its job lock, [`jobs`]), old SGDB cache rows daily
     /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
     /// ([`games::spawn_verifier`]). `main` aborts them at shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
         let mut tasks = vec![
             auth::limits::spawn_pruner(&self.limits),
             oauth::spawn_cleanup(self.db.clone()),
+            uploads::spawn_expiry(self.db.clone(), self.blobs.clone()),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
         ];
         if let Some(proxy) = &self.sgdb {
@@ -132,6 +139,18 @@ impl AppState {
     pub(crate) fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = Arc::new(limits);
         self
+    }
+
+    /// Replaces the chunk slots, for tests that fill them.
+    #[cfg(test)]
+    pub(crate) fn with_chunk_slots(mut self, slots: uploads::ChunkSlots) -> Self {
+        self.chunk_slots = Arc::new(slots);
+        self
+    }
+
+    /// The chunk slots of this replica.
+    pub fn chunk_slots(&self) -> &uploads::ChunkSlots {
+        &self.chunk_slots
     }
 
     pub fn limits(&self) -> &Limits {
@@ -215,9 +234,10 @@ pub fn app(state: AppState) -> Router {
     //    refused at once. It needs the client IP from 2.
     // 5. body timeout, 10 s between two parts of the body ([ADR 0042]): [`api::ApiJson`] answers a stalled body
     //    with `408 request.timeout`.
-    // 6. body limit, 64 KiB, 256 KiB on the batch routes: [`hardening::limit_body`] refuses a large `Content-Length`
-    //    before any handler runs and caps a streamed body; `DefaultBodyLimit` is the extractors' limit, raised on the
-    //    batch routes themselves ([`hardening::LARGE_BODY_PATHS`]).
+    // 6. body limit, 64 KiB, more on the routes that [`hardening::body_limit_for`] names (the batch routes, upload
+    //    chunks, `blobs:check`, the snapshot commit): [`hardening::limit_body`] refuses a large `Content-Length`
+    //    before any handler runs and caps a streamed body; `DefaultBodyLimit` is the extractors' limit, raised on
+    //    those routes themselves.
     // 7. CSRF, on the API routes only (`route_layer` in [`api::router`]), then the handlers.
     //
     // The connection timeouts (the request head, idle keep-alive) are in [`server`].

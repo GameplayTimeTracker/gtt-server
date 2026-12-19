@@ -21,6 +21,7 @@ const FIELD_MESSAGES: Record<FieldError, string> = {
   'validation.role_unknown': 'This role does not exist.',
   'validation.out_of_range': 'This value is out of range.',
   'validation.time_zone_unknown': 'The server does not know the time zone of this browser.',
+  'validation.sha256_invalid': 'This is not a valid SHA-256 hash.',
 }
 
 /** A field that needs its own words for a code. */

@@ -137,12 +137,23 @@ export type DevicePatch = {
 export type ErrorBody = {
 	code: ErrorCode,
 	message: string,
-	/**  Only for `validation.failed`: `{ field: code }`. */
-	details?: { [key in string]: FieldError } | null,
+	/**  Set by `validation.failed` (`{ field: code }`) and by the save storage errors of [`ErrorDetails`]. */
+	details?: ErrorDetails | null,
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "internal";
+
+/**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
+export type ErrorDetails = 
+/**  `validation.failed`: `{ field: code }`. */
+{ [key in string]: FieldError } | 
+/**  `uploads.offset_mismatch`: `{ offset }`. */
+OffsetMismatchDetails | 
+/**  `uploads.not_open`: `{ status }`. */
+UploadNotOpenDetails | 
+/**  `storage.quota_exceeded`: `{ quota_bytes, used_bytes, reserved_bytes }`. */
+QuotaExceededDetails;
 
 /**  The code of one invalid field, in the `details` of `validation.failed`. */
 export type FieldError = 
@@ -165,7 +176,13 @@ export type FieldError =
  * 
  *  [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
  */
-"validation.time_zone_unknown";
+"validation.time_zone_unknown" | 
+/**
+ *  A hash that is not 64 lower-case hex digits ([ADR 0060]).
+ * 
+ *  [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+ */
+"validation.sha256_invalid";
 
 /**  The seconds of one user game on one day. */
 export type GameSeconds = {
@@ -215,6 +232,11 @@ export type LoginRequest = {
 	password: string,
 };
 
+/**  The `details` of `uploads.offset_mismatch`: the current offset (also in the `Upload-Offset` header). */
+export type OffsetMismatchDetails = {
+	offset: number,
+};
+
 /**  `POST /api/v1/admin/users/{id}/password-reset`. The user must change it at the next login. */
 export type PasswordResetRequest = {
 	temporary_password: string,
@@ -222,6 +244,13 @@ export type PasswordResetRequest = {
 
 /**  The desktop's operating system, as stored on its device. */
 export type Platform = "windows" | "linux";
+
+/**  The `details` of `storage.quota_exceeded`, in bytes. */
+export type QuotaExceededDetails = {
+	quota_bytes: number,
+	used_bytes: number,
+	reserved_bytes: number,
+};
 
 /**
  *  `POST /api/v1/auth/register` ([ADR 0037]). `invite_token` is required in `invite` mode; in `open` mode a given
@@ -387,6 +416,18 @@ export type UpdateUserRequest = {
 	is_active?: boolean | null,
 	display_name?: string | null,
 };
+
+/**  The `details` of `uploads.not_open`: `failed` or `expired`. */
+export type UploadNotOpenDetails = {
+	status: UploadStatus,
+};
+
+/**  The state of an upload (`upload_sessions.status`). Only `open` uploads take chunks and count against the quota. */
+export type UploadStatus = "open" | "completed" | 
+/**  The bytes did not hash to the declared SHA-256, or the quota was exceeded at completion. */
+"failed" | 
+/**  Past `expires_at`. */
+"expired";
 
 /**
  *  The caller's own account: the login response and `GET /api/v1/me` ([ADR 0038]).

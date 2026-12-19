@@ -226,6 +226,7 @@ pub async fn layer(State(state): State<AppState>, mut request: Request, next: Ne
     let context = resolved.context;
     // `/oauth/token` answers with tokens: no cache may keep them either (ADR 0043).
     let is_api = web::is_api_path(request.uri().path()) || request.uri().path() == "/oauth/token";
+    let is_upload = hardening::is_upload_path(request.uri().path());
     let cookie = ResponseCookie::default();
     request.extensions_mut().insert(context);
     request.extensions_mut().insert(cookie.clone());
@@ -235,6 +236,13 @@ pub async fn layer(State(state): State<AppState>, mut request: Request, next: Ne
         && !response.headers().contains_key(header::SET_COOKIE)
     {
         response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    if is_upload {
+        // Every answer of a tus route, the errors of the outer layers included (ADR 0061).
+        response.headers_mut().insert(
+            protocol::TUS_RESUMABLE_HEADER,
+            axum::http::HeaderValue::from_static(protocol::TUS_VERSION),
+        );
     }
     hardening::finish_response(response, context.tls, is_api)
 }

@@ -2,8 +2,11 @@
 //! `{ code, message, details? }`.
 //!
 //! The UI branches on `code` and never parses `message`. The codes are the [`ErrorCode`] enum, which the web UI gets
-//! as a string union in its generated bindings. `details` is only set by `validation.failed`: an object that maps a
-//! field name to a code such as `validation.password_too_short`.
+//! as a string union in its generated bindings. `details` is set by `validation.failed` (an object that maps a field
+//! name to a code such as `validation.password_too_short`) and by the save storage errors that carry numbers
+//! ([`ErrorDetails`], [ADR 0060]).
+//!
+//! [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 //!
 //! An [`ApiError::Internal`] hides its cause from the client: the response says "internal server error", and the cause
 //! goes to the log.
@@ -14,6 +17,10 @@ use axum::{
     Json,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
+};
+use protocol::{
+    OffsetMismatchDetails, QuotaExceededDetails, UPLOAD_OFFSET_HEADER, UploadNotOpenDetails,
+    UploadStatus,
 };
 use serde::Serialize;
 use specta::Type;
@@ -80,6 +87,30 @@ pub enum ErrorCode {
     SgdbBusy,
     #[serde(rename = "sgdb.upstream_failed")]
     SgdbUpstreamFailed,
+    #[serde(rename = "devices.upload_not_allowed")]
+    DevicesUploadNotAllowed,
+    #[serde(rename = "uploads.offset_mismatch")]
+    UploadsOffsetMismatch,
+    #[serde(rename = "uploads.size_exceeded")]
+    UploadsSizeExceeded,
+    #[serde(rename = "uploads.hash_mismatch")]
+    UploadsHashMismatch,
+    #[serde(rename = "uploads.not_open")]
+    UploadsNotOpen,
+    #[serde(rename = "uploads.too_many_open")]
+    UploadsTooManyOpen,
+    #[serde(rename = "uploads.blob_too_large")]
+    UploadsBlobTooLarge,
+    #[serde(rename = "uploads.busy")]
+    UploadsBusy,
+    #[serde(rename = "uploads.content_type")]
+    UploadsContentType,
+    #[serde(rename = "uploads.tus_version")]
+    UploadsTusVersion,
+    #[serde(rename = "storage.quota_exceeded")]
+    StorageQuotaExceeded,
+    #[serde(rename = "storage.disk_full")]
+    StorageDiskFull,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -118,6 +149,18 @@ impl ErrorCode {
             Self::SgdbDisabled => codes::SGDB_DISABLED,
             Self::SgdbBusy => codes::SGDB_BUSY,
             Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
+            Self::DevicesUploadNotAllowed => codes::DEVICES_UPLOAD_NOT_ALLOWED,
+            Self::UploadsOffsetMismatch => codes::UPLOADS_OFFSET_MISMATCH,
+            Self::UploadsSizeExceeded => codes::UPLOADS_SIZE_EXCEEDED,
+            Self::UploadsHashMismatch => codes::UPLOADS_HASH_MISMATCH,
+            Self::UploadsNotOpen => codes::UPLOADS_NOT_OPEN,
+            Self::UploadsTooManyOpen => codes::UPLOADS_TOO_MANY_OPEN,
+            Self::UploadsBlobTooLarge => codes::UPLOADS_BLOB_TOO_LARGE,
+            Self::UploadsBusy => codes::UPLOADS_BUSY,
+            Self::UploadsContentType => codes::UPLOADS_CONTENT_TYPE,
+            Self::UploadsTusVersion => codes::UPLOADS_TUS_VERSION,
+            Self::StorageQuotaExceeded => codes::STORAGE_QUOTA_EXCEEDED,
+            Self::StorageDiskFull => codes::STORAGE_DISK_FULL,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -166,6 +209,11 @@ pub enum FieldError {
     /// [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
     #[serde(rename = "validation.time_zone_unknown")]
     TimeZoneUnknown,
+    /// A hash that is not 64 lower-case hex digits ([ADR 0060]).
+    ///
+    /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+    #[serde(rename = "validation.sha256_invalid")]
+    Sha256Invalid,
 }
 
 /// `{ field: code }` of a `validation.failed` error. Ordered, so the JSON is stable.
@@ -262,6 +310,47 @@ pub enum ApiError {
     /// SGDB did not answer, or answered with an error.
     #[error("SteamGridDB did not answer")]
     SgdbUpstreamFailed,
+    /// A save storage route that needs `can_upload`, called by a device without it ([ADR 0060]). `403`.
+    ///
+    /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+    #[error("this device may not upload saves")]
+    DevicesUploadNotAllowed,
+    /// A `PATCH` whose `Upload-Offset` is not the upload's offset. `409`, the offset in `details` and in the
+    /// `Upload-Offset` header ([ADR 0061]).
+    ///
+    /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
+    #[error("the upload is at another offset")]
+    UploadsOffsetMismatch { offset: u64 },
+    /// The chunk would go past the declared size. `413`.
+    #[error("the chunk goes past the size of the upload")]
+    UploadsSizeExceeded,
+    /// The bytes do not hash to the declared SHA-256; the upload is `failed`. `422`.
+    #[error("the uploaded bytes do not match the SHA-256")]
+    UploadsHashMismatch,
+    /// The upload is not `open`. `409`, its status in `details`.
+    #[error("the upload is not open")]
+    UploadsNotOpen { status: UploadStatus },
+    /// The user has [`protocol::MAX_OPEN_UPLOADS`] open uploads. `409`.
+    #[error("too many open uploads")]
+    UploadsTooManyOpen,
+    /// The declared size is over `GTT_MAX_BLOB_BYTES`. `422`.
+    #[error("the file is too large")]
+    UploadsBlobTooLarge,
+    /// No chunk slot within 5 s ([ADR 0061]). `503`, `Retry-After: 1`.
+    #[error("the server is busy, try again in a second")]
+    UploadsBusy,
+    /// A `PATCH` without `Content-Type: application/offset+octet-stream`. `415`.
+    #[error("a chunk must be sent as application/offset+octet-stream")]
+    UploadsContentType,
+    /// A `Tus-Resumable` header other than `1.0.0`. `412`.
+    #[error("only tus 1.0.0 is supported")]
+    UploadsTusVersion,
+    /// The upload would go over the user's quota. `403`, the numbers in `details`.
+    #[error("the storage quota is exceeded")]
+    StorageQuotaExceeded(QuotaExceededDetails),
+    /// The data volume has less than `GTT_MIN_FREE_BYTES` free. `503`, `Retry-After: 600`.
+    #[error("the server's storage is full")]
+    StorageDiskFull,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -280,7 +369,9 @@ impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound | Self::SgdbDisabled => StatusCode::NOT_FOUND,
-            Self::SgdbBusy { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::SgdbBusy { .. } | Self::UploadsBusy | Self::StorageDiskFull => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::SgdbUpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated
             | Self::TokenExpired
@@ -293,19 +384,28 @@ impl ApiError {
             | Self::CsrfRejected
             | Self::SetupInvalidToken
             | Self::InviteInvalid
-            | Self::RegistrationClosed => StatusCode::FORBIDDEN,
+            | Self::RegistrationClosed
+            | Self::DevicesUploadNotAllowed
+            | Self::StorageQuotaExceeded(_) => StatusCode::FORBIDDEN,
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::TooLarge | Self::UploadsSizeExceeded => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UploadsContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::UploadsTusVersion => StatusCode::PRECONDITION_FAILED,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
-            Self::Validation(_) | Self::GamesSgdbUnknown | Self::GamesOffsetOutOfRange => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            Self::Validation(_)
+            | Self::GamesSgdbUnknown
+            | Self::GamesOffsetOutOfRange
+            | Self::UploadsHashMismatch
+            | Self::UploadsBlobTooLarge => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SetupAlreadyDone
             | Self::EmailTaken
             | Self::UsernameTaken
             | Self::LastAdmin
             | Self::CannotDisableSelf
-            | Self::DeviceRevoked => StatusCode::CONFLICT,
+            | Self::DeviceRevoked
+            | Self::UploadsOffsetMismatch { .. }
+            | Self::UploadsNotOpen { .. }
+            | Self::UploadsTooManyOpen => StatusCode::CONFLICT,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -342,13 +442,26 @@ impl ApiError {
             Self::SgdbDisabled => ErrorCode::SgdbDisabled,
             Self::SgdbBusy { .. } => ErrorCode::SgdbBusy,
             Self::SgdbUpstreamFailed => ErrorCode::SgdbUpstreamFailed,
+            Self::DevicesUploadNotAllowed => ErrorCode::DevicesUploadNotAllowed,
+            Self::UploadsOffsetMismatch { .. } => ErrorCode::UploadsOffsetMismatch,
+            Self::UploadsSizeExceeded => ErrorCode::UploadsSizeExceeded,
+            Self::UploadsHashMismatch => ErrorCode::UploadsHashMismatch,
+            Self::UploadsNotOpen { .. } => ErrorCode::UploadsNotOpen,
+            Self::UploadsTooManyOpen => ErrorCode::UploadsTooManyOpen,
+            Self::UploadsBlobTooLarge => ErrorCode::UploadsBlobTooLarge,
+            Self::UploadsBusy => ErrorCode::UploadsBusy,
+            Self::UploadsContentType => ErrorCode::UploadsContentType,
+            Self::UploadsTusVersion => ErrorCode::UploadsTusVersion,
+            Self::StorageQuotaExceeded(_) => ErrorCode::StorageQuotaExceeded,
+            Self::StorageDiskFull => ErrorCode::StorageDiskFull,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
 
     fn retry_after_secs(&self) -> Option<u64> {
         match self {
-            Self::Busy => Some(1),
+            Self::Busy | Self::UploadsBusy => Some(1),
+            Self::StorageDiskFull => Some(600),
             Self::RateLimited { retry_after_secs } | Self::SgdbBusy { retry_after_secs } => {
                 Some((*retry_after_secs).max(1))
             }
@@ -374,10 +487,24 @@ impl From<anyhow::Error> for ApiError {
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
-    /// Only for `validation.failed`: `{ field: code }`.
+    /// Set by `validation.failed` (`{ field: code }`) and by the save storage errors of [`ErrorDetails`].
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
-    pub details: Option<BTreeMap<String, FieldError>>,
+    pub details: Option<ErrorDetails>,
+}
+
+/// The `details` of an error, by code. Untagged: the client knows the shape from `code`.
+#[derive(Debug, Serialize, Type)]
+#[serde(untagged)]
+pub enum ErrorDetails {
+    /// `validation.failed`: `{ field: code }`.
+    Fields(BTreeMap<String, FieldError>),
+    /// `uploads.offset_mismatch`: `{ offset }`.
+    OffsetMismatch(OffsetMismatchDetails),
+    /// `uploads.not_open`: `{ status }`.
+    UploadNotOpen(UploadNotOpenDetails),
+    /// `storage.quota_exceeded`: `{ quota_bytes, used_bytes, reserved_bytes }`.
+    QuotaExceeded(QuotaExceededDetails),
 }
 
 impl IntoResponse for ApiError {
@@ -386,12 +513,21 @@ impl IntoResponse for ApiError {
             tracing::error!(error = format!("{error:#}"), "internal error");
         }
         let details = match &self {
-            Self::Validation(fields) => Some(
+            Self::Validation(fields) => Some(ErrorDetails::Fields(
                 fields
                     .iter()
                     .map(|(&name, &error)| (name.to_owned(), error))
                     .collect(),
-            ),
+            )),
+            &Self::UploadsOffsetMismatch { offset } => {
+                Some(ErrorDetails::OffsetMismatch(OffsetMismatchDetails {
+                    offset,
+                }))
+            }
+            &Self::UploadsNotOpen { status } => {
+                Some(ErrorDetails::UploadNotOpen(UploadNotOpenDetails { status }))
+            }
+            &Self::StorageQuotaExceeded(details) => Some(ErrorDetails::QuotaExceeded(details)),
             _ => None,
         };
         let body = ErrorBody {
@@ -404,6 +540,11 @@ impl IntoResponse for ApiError {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        if let Self::UploadsOffsetMismatch { offset } = self {
+            response
+                .headers_mut()
+                .insert(UPLOAD_OFFSET_HEADER, HeaderValue::from(offset));
         }
         response
     }
@@ -464,6 +605,18 @@ mod tests {
             ErrorCode::SgdbDisabled,
             ErrorCode::SgdbBusy,
             ErrorCode::SgdbUpstreamFailed,
+            ErrorCode::DevicesUploadNotAllowed,
+            ErrorCode::UploadsOffsetMismatch,
+            ErrorCode::UploadsSizeExceeded,
+            ErrorCode::UploadsHashMismatch,
+            ErrorCode::UploadsNotOpen,
+            ErrorCode::UploadsTooManyOpen,
+            ErrorCode::UploadsBlobTooLarge,
+            ErrorCode::UploadsBusy,
+            ErrorCode::UploadsContentType,
+            ErrorCode::UploadsTusVersion,
+            ErrorCode::StorageQuotaExceeded,
+            ErrorCode::StorageDiskFull,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -576,5 +729,98 @@ mod tests {
         .await;
         assert_eq!(retry.as_deref(), Some("30"));
         assert_eq!(json["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn the_save_storage_errors_have_their_documented_status_code_details_and_headers() {
+        let upload_offset = |error: ApiError| {
+            error
+                .into_response()
+                .headers()
+                .get(UPLOAD_OFFSET_HEADER)
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        for (error, status, code) in [
+            (
+                ApiError::DevicesUploadNotAllowed,
+                StatusCode::FORBIDDEN,
+                "devices.upload_not_allowed",
+            ),
+            (
+                ApiError::UploadsSizeExceeded,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "uploads.size_exceeded",
+            ),
+            (
+                ApiError::UploadsHashMismatch,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "uploads.hash_mismatch",
+            ),
+            (
+                ApiError::UploadsTooManyOpen,
+                StatusCode::CONFLICT,
+                "uploads.too_many_open",
+            ),
+            (
+                ApiError::UploadsBlobTooLarge,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "uploads.blob_too_large",
+            ),
+            (
+                ApiError::UploadsContentType,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "uploads.content_type",
+            ),
+            (
+                ApiError::UploadsTusVersion,
+                StatusCode::PRECONDITION_FAILED,
+                "uploads.tus_version",
+            ),
+        ] {
+            let (got_status, retry, json) = body_of(error).await;
+            assert_eq!((got_status, json["code"].as_str().unwrap()), (status, code));
+            assert_eq!(retry, None, "{code}");
+            assert!(json.get("details").is_none(), "{code}");
+        }
+
+        let (status, retry, json) = body_of(ApiError::UploadsBusy).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.as_deref(), Some("1"));
+        assert_eq!(json["code"], "uploads.busy");
+
+        let (status, retry, json) = body_of(ApiError::StorageDiskFull).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.as_deref(), Some("600"));
+        assert_eq!(json["code"], "storage.disk_full");
+
+        let (status, _, json) = body_of(ApiError::UploadsOffsetMismatch { offset: 4096 }).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(json["code"], "uploads.offset_mismatch");
+        assert_eq!(json["details"], serde_json::json!({ "offset": 4096 }));
+        assert_eq!(
+            upload_offset(ApiError::UploadsOffsetMismatch { offset: 4096 }).as_deref(),
+            Some("4096")
+        );
+        assert_eq!(upload_offset(ApiError::UploadsHashMismatch), None);
+
+        let (status, _, json) = body_of(ApiError::UploadsNotOpen {
+            status: UploadStatus::Expired,
+        })
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(json["details"], serde_json::json!({ "status": "expired" }));
+
+        let (status, _, json) = body_of(ApiError::StorageQuotaExceeded(QuotaExceededDetails {
+            quota_bytes: 100,
+            used_bytes: 60,
+            reserved_bytes: 30,
+        }))
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], "storage.quota_exceeded");
+        assert_eq!(
+            json["details"],
+            serde_json::json!({ "quota_bytes": 100, "used_bytes": 60, "reserved_bytes": 30 })
+        );
     }
 }

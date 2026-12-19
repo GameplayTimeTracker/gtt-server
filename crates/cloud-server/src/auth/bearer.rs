@@ -1,7 +1,7 @@
 //! Bearer auth for paired desktops ([ADR 0043]): `Authorization: Bearer <session_id>.<secret>`.
 //!
 //! One query checks the session (`session_type = 'device'`, not revoked, not expired), the access token's hash (in
-//! constant time) and expiry, the device (not revoked) and the user (active). An access token whose hash matches but
+//! constant time) and expiry, the device (not revoked) and the user (active), and reads the device's permissions. An access token whose hash matches but
 //! whose 15 minutes are over is [`BearerOutcome::Expired`] (`401 auth.token_expired`, so the desktop refreshes);
 //! every other failure is [`BearerOutcome::Invalid`] (`401 auth.unauthenticated`).
 //!
@@ -61,6 +61,11 @@ pub struct DeviceUser {
     pub session_id: Uuid,
     pub device_id: Uuid,
     pub user: User,
+    /// The device's `can_upload` and `can_download`, as the devices row has them at this request ([ADR 0060]).
+    ///
+    /// [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+    pub can_upload: bool,
+    pub can_download: bool,
 }
 
 /// What [`authenticate`] found.
@@ -80,7 +85,7 @@ pub async fn authenticate(pool: &PgPool, raw: &str) -> Result<BearerOutcome, sql
         return Ok(BearerOutcome::Invalid);
     };
     const SQL: &str = concat!(
-        "SELECT s.token_hash, s.device_id, (s.access_expires_at > now()) AS access_valid, ",
+        "SELECT s.token_hash, s.device_id, d.can_upload, d.can_download, (s.access_expires_at > now()) AS access_valid, ",
         users::user_columns!(),
         " FROM auth_sessions s
          JOIN users u ON u.id = s.user_id
@@ -109,6 +114,8 @@ pub async fn authenticate(pool: &PgPool, raw: &str) -> Result<BearerOutcome, sql
         session_id: token.id,
         device_id: row.try_get("device_id")?,
         user: users::user_from_row(&row)?,
+        can_upload: row.try_get("can_upload")?,
+        can_download: row.try_get("can_download")?,
     }))
 }
 

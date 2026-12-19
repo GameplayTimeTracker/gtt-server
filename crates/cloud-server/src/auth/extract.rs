@@ -16,6 +16,9 @@
 //!   `Authorization: Bearer` header the bearer token decides, and the cookie is not read.
 //! - [`AuthAnyAllowingPasswordChange`]: only for `GET /api/v1/me`. The cookie path allows a pending password change,
 //!   as [`AuthUserAllowingPasswordChange`] does; the bearer path does not.
+//! - [`RequireDevice<P>`]: an [`AuthDevice`] whose device has the permission `P` ([`CanUpload`]), else `403` with the
+//!   permission's code (`devices.upload_not_allowed`, [ADR 0060]). The flag comes from the devices row, read by the
+//!   bearer check of this request, so a change on the devices page holds from the next request.
 //! - [`AuthUser`] and the permission checks stay cookie-only, so a stolen desktop token cannot act as the user in the
 //!   admin or profile API.
 //!
@@ -25,6 +28,7 @@
 //!
 //! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
 //! [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+//! [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 
 use std::{marker::PhantomData, ops::Deref};
 
@@ -221,6 +225,57 @@ impl FromRequestParts<AppState> for AuthDevice {
             return Err(ApiError::PasswordChangeRequired);
         }
         Ok(Self(device))
+    }
+}
+
+/// A per-device permission ([ADR 0060] § Routes), named by a marker type, as [`Permission`] is for roles.
+///
+/// [ADR 0060]: ../../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+pub trait DevicePermission: Send + Sync + 'static {
+    /// `true` when the device has the permission.
+    fn granted(device: &DeviceUser) -> bool;
+    /// The error for a device without it.
+    fn refused() -> ApiError;
+}
+
+/// `can_upload`: the uploads, `blobs:check` and the snapshot commit.
+#[derive(Debug, Clone, Copy)]
+pub struct CanUpload;
+
+impl DevicePermission for CanUpload {
+    fn granted(device: &DeviceUser) -> bool {
+        device.can_upload
+    }
+
+    fn refused() -> ApiError {
+        ApiError::DevicesUploadNotAllowed
+    }
+}
+
+/// An [`AuthDevice`] whose device has the permission `P`. See the module docs.
+#[derive(Debug, Clone)]
+pub struct RequireDevice<P: DevicePermission>(pub DeviceUser, PhantomData<P>);
+
+impl<P: DevicePermission> Deref for RequireDevice<P> {
+    type Target = DeviceUser;
+
+    fn deref(&self) -> &DeviceUser {
+        &self.0
+    }
+}
+
+impl<P: DevicePermission> FromRequestParts<AppState> for RequireDevice<P> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthDevice(device) = AuthDevice::from_request_parts(parts, state).await?;
+        if !P::granted(&device) {
+            return Err(P::refused());
+        }
+        Ok(Self(device, PhantomData))
     }
 }
 
