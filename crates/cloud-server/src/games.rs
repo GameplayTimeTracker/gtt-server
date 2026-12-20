@@ -17,7 +17,8 @@
 //! - **User games**: one live user game per (user, catalog game), by the partial unique index; a racing insert
 //!   re-reads.
 //! - **Mappings** ([`apply_mapping`]): created or replaced. A replacement moves this device's sessions and imported
-//!   offsets of the old user game to the new one, in the same transaction.
+//!   offsets of the old user game to the new one, and recomputes the rollup of the moved days in both user games
+//!   ([`crate::rollup`]), in the same transaction.
 //! - **Imported offsets**: the first per (user, legacy key) is kept (`ON CONFLICT DO NOTHING`), only once the game
 //!   is mapped.
 //!
@@ -40,6 +41,7 @@ use uuid::Uuid;
 use crate::{
     auth::limits::Limits,
     error::ApiError,
+    rollup,
     sgdb_proxy::{GameLookup, SgdbProxy},
 };
 
@@ -412,7 +414,8 @@ pub async fn current_mapping(
 }
 
 /// Creates or replaces this device's mapping of a local game, then stores the imported offset. A replacement moves
-/// this device's sessions and imported offsets of the old user game to the new one. Run it in a transaction.
+/// this device's sessions and imported offsets of the old user game to the new one, and recomputes the rollup of the
+/// moved days in both ([`rollup`]), which locks the two user games in ID order. Run it in a transaction.
 pub async fn apply_mapping(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -440,18 +443,32 @@ pub async fn apply_mapping(
     .execute(&mut *conn)
     .await?;
     if let Some(old) = old.filter(|&old| old != user_game_id) {
-        for sql in [
-            "UPDATE game_sessions SET user_game_id = $3 WHERE device_id = $1 AND user_game_id = $2 AND user_id = $4",
+        let moved: Vec<(OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+            "UPDATE game_sessions SET user_game_id = $3 WHERE device_id = $1 AND user_game_id = $2 AND user_id = $4
+             RETURNING started_at, ended_at",
+        )
+        .bind(device_id)
+        .bind(old)
+        .bind(user_game_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        sqlx::query(
             "UPDATE imported_offsets SET user_game_id = $3 WHERE device_id = $1 AND user_game_id = $2 AND user_id = $4",
-        ] {
-            sqlx::query(sql)
-                .bind(device_id)
-                .bind(old)
-                .bind(user_game_id)
-                .bind(user_id)
-                .execute(&mut *conn)
-                .await?;
+        )
+        .bind(device_id)
+        .bind(old)
+        .bind(user_game_id)
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+        // The moved days, in both user games, in this transaction (ADR 0074).
+        let mut changes = rollup::Changes::new();
+        for (started_at, ended_at) in moved {
+            changes.add_session(old, started_at, ended_at);
+            changes.add_session(user_game_id, started_at, ended_at);
         }
+        changes.apply(conn).await?;
     }
     if let Some(offset) = imported {
         store_offset(conn, user_id, device_id, user_game_id, offset).await?;

@@ -714,3 +714,92 @@ db_test! {
         assert_eq!(sqlstate(unlock, "a missing user game"), FOREIGN_KEY_VIOLATION);
     }
 }
+
+db_test! {
+    /// The S2 migration (0004): the tombstone rule of `users`, and the M8 tables refuse rows that the server's own
+    /// code would never write (ADR 0056, 0073, 0074).
+    async fn s2_check_constraints_refuse_bad_rows(pool: PgPool) {
+        let (user, device, user_game) = user_device_game(&pool).await;
+
+        // Users: the login columns are NULL exactly when `deleted_at` is set.
+        let tombstone = "INSERT INTO users (id, email, username, password_hash, deleted_at, created_at)
+                         VALUES (gen_random_uuid(), $1, $2, $3, $4, now())";
+        let now = Some(time::OffsetDateTime::now_utc());
+        for (email, username, hash, deleted_at) in [
+            (Some("t@example.com"), Some("t"), Some("x"), now),
+            (None, None, Some("x"), now),
+            (None, Some("t"), None, now),
+            (None, None, None, None),
+            (Some("t@example.com"), None, Some("x"), None),
+        ] {
+            let result = sqlx::query(tombstone).bind(email).bind(username).bind(hash).bind(deleted_at).execute(&pool).await;
+            assert_eq!(sqlstate(result, "tombstone"), CHECK_VIOLATION, "{email:?} {username:?} {hash:?} {deleted_at:?}");
+        }
+        // Two tombstones: the unique email and username take any number of NULLs.
+        for _ in 0..2 {
+            sqlx::query(tombstone).bind(None::<&str>).bind(None::<&str>).bind(None::<&str>).bind(now)
+                .execute(&pool).await.unwrap();
+        }
+        let visibility = sqlx::query("UPDATE users SET default_visibility = 'friends' WHERE id = $1").bind(user).execute(&pool).await;
+        assert_eq!(sqlstate(visibility, "default_visibility"), CHECK_VIOLATION);
+
+        // Private-mode periods: an end after the start, or none.
+        let period = "INSERT INTO private_mode_periods (user_id, started_at, ended_at)
+                      VALUES ($1, '2026-01-01T10:00:00Z', $2::timestamptz)";
+        for end in [Some("2026-01-01T10:00:00Z"), Some("2026-01-01T09:00:00Z")] {
+            let result = sqlx::query(period).bind(user).bind(end).execute(&pool).await;
+            assert_eq!(sqlstate(result, "period"), CHECK_VIOLATION, "{end:?}");
+        }
+        sqlx::query(period).bind(user).bind(None::<&str>).execute(&pool).await.unwrap();
+
+        // Live sessions: a known visibility, a unique ID.
+        let live = "INSERT INTO live_sessions (id, device_id, user_game_id, user_id, started_at, last_heartbeat_at, visibility)
+                    VALUES ($1, $2, $3, $4, now(), now(), $5)";
+        let id = Uuid::now_v7();
+        let bad = sqlx::query(live).bind(id).bind(device).bind(user_game).bind(user).bind("friends").execute(&pool).await;
+        assert_eq!(sqlstate(bad, "live visibility"), CHECK_VIOLATION);
+        sqlx::query(live).bind(id).bind(device).bind(user_game).bind(user).bind("public").execute(&pool).await.unwrap();
+        let other_game = Uuid::now_v7();
+        sqlx::query("INSERT INTO user_games (id, user_id, display_name, created_at) VALUES ($1, $2, 'Other', now())")
+            .bind(other_game).bind(user).execute(&pool).await.unwrap();
+        let same_id = sqlx::query(live).bind(id).bind(device).bind(other_game).bind(user).bind("private").execute(&pool).await;
+        assert_eq!(sqlstate(same_id, "live id"), UNIQUE_VIOLATION);
+
+        // The rollup: each seconds column 0 to 86 400, each set's sum at most 86 400, a last end exactly when a
+        // session starts on the day.
+        let row = "INSERT INTO user_game_daily_totals
+                (user_id, user_game_id, day, public_tracked_seconds, public_manual_seconds, public_imported_seconds,
+                 all_tracked_seconds, all_manual_seconds, all_imported_seconds, all_session_count, all_last_ended_at)
+             VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz)";
+        let end = Some("2026-01-01T11:00:00Z");
+        type Row = ([i64; 6], i32, Option<&'static str>);
+        let bad: [Row; 9] = [
+            ([86401, 0, 0, 0, 0, 0], 1, end),
+            ([0, -1, 0, 0, 0, 0], 1, end),
+            ([0, 0, 86401, 0, 0, 0], 1, end),
+            ([0, 0, 0, -1, 0, 0], 1, end),
+            ([0, 0, 0, 0, 86401, 0], 1, end),
+            ([40000, 40000, 6401, 0, 0, 0], 1, end),
+            ([0, 0, 0, 40000, 40000, 6401], 1, end),
+            ([0, 0, 0, 0, 0, 10], 0, end),
+            ([0, 0, 0, 0, 0, 10], 1, None),
+        ];
+        let insert = async |(s, count, last): Row, day: &str| {
+            sqlx::query(row)
+                .bind(user).bind(user_game).bind(day)
+                .bind(s[0]).bind(s[1]).bind(s[2]).bind(s[3]).bind(s[4]).bind(s[5])
+                .bind(count).bind(last)
+                .execute(&pool)
+                .await
+        };
+        for values in bad {
+            assert_eq!(sqlstate(insert(values, "2026-01-01").await, "rollup"), CHECK_VIOLATION, "{values:?}");
+        }
+        let negative_count = insert(([0; 6], -1, end), "2026-01-01").await;
+        assert_eq!(sqlstate(negative_count, "count"), CHECK_VIOLATION);
+        insert(([86400, 0, 0, 43200, 43200, 0], 2, end), "2026-01-01").await.unwrap();
+        // A day that a session from the day before reaches: no session starts on it.
+        insert(([0, 0, 0, 0, 0, 3600], 0, None), "2026-01-02").await.unwrap();
+        assert_eq!(sqlstate(insert(([0; 6], 0, None), "2026-01-02").await, "the same day"), UNIQUE_VIOLATION);
+    }
+}

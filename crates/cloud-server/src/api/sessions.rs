@@ -17,13 +17,18 @@
 //! - The stored visibility is `public` only when the item says `public`, the user's `default_visibility` is `public`
 //!   and `private_mode_until` is unset or past (the M6 rule of [ADR 0047]).
 //!
-//! **Delete**: at most 500 IDs; only this device's rows go. Unknown IDs are fine.
+//! - The insert and the recompute of the rollup for the days of each stored session run in one transaction
+//!   ([`crate::rollup`], [ADR 0074]).
+//!
+//! **Delete**: at most 500 IDs; only this device's rows go. Unknown IDs are fine. The rollup of the deleted sessions'
+//! days is recomputed in the same transaction.
 //!
 //! **List**: the user's sessions, newest first, keyset paging on `(started_at, id)`. The cursor is opaque: base64url
 //! of `<started_at in Unix microseconds>.<id>`.
 //!
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0048]: ../../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+//! [ADR 0074]: ../../../../docs/decisions/0074-migration-0004-and-the-rollup.md
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +53,7 @@ use crate::{
     api::ApiJson,
     auth::{AuthDevice, AuthUser},
     error::{ApiError, FieldError},
+    rollup::Changes,
 };
 
 /// The batch body, with each item still raw JSON, so one bad item does not fail the others.
@@ -111,7 +117,8 @@ pub async fn batch(
         checked.push((index, session));
     }
 
-    let mut conn = state.db().acquire().await?;
+    // One transaction: the insert and the rollup of its days (ADR 0074).
+    let mut tx = state.db().begin().await?;
     // This device's mappings of the games in the batch, to live user games of this user.
     let local_games: Vec<Uuid> = checked
         .iter()
@@ -127,7 +134,7 @@ pub async fn batch(
     .bind(device_id)
     .bind(user_id)
     .bind(&local_games)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .collect();
@@ -136,7 +143,7 @@ pub async fn batch(
          FROM users WHERE id = $1",
     )
     .bind(user_id)
-    .fetch_one(&mut *conn)
+    .fetch_one(&mut *tx)
     .await?;
 
     let mut ready = Vec::with_capacity(checked.len());
@@ -164,7 +171,7 @@ pub async fn batch(
 
     if !ready.is_empty() {
         let ids: Vec<Uuid> = ready.iter().map(|_| Uuid::now_v7()).collect();
-        let stored: HashSet<Uuid> = sqlx::query_scalar(
+        let stored: Vec<(Uuid, Uuid, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
             "INSERT INTO game_sessions
                 (id, user_id, user_game_id, device_id, local_session_id, started_at, ended_at, source, visibility,
                  created_at)
@@ -174,7 +181,7 @@ pub async fn batch(
                          $9::text[])
                   AS item (id, user_game_id, local_session_id, started_at, ended_at, source, visibility)
              ON CONFLICT DO NOTHING
-             RETURNING local_session_id",
+             RETURNING local_session_id, user_game_id, started_at, ended_at",
         )
         .bind(user_id)
         .bind(device_id)
@@ -185,10 +192,14 @@ pub async fn batch(
         .bind(ready.iter().map(|r| r.ended_at).collect::<Vec<_>>())
         .bind(ready.iter().map(|r| r.source.as_str()).collect::<Vec<_>>())
         .bind(ready.iter().map(|r| r.visibility.as_str()).collect::<Vec<_>>())
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .collect();
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut changes = Changes::new();
+        for &(_, user_game_id, started_at, ended_at) in &stored {
+            changes.add_session(user_game_id, started_at, ended_at);
+        }
+        changes.apply(&mut tx).await?;
+        let stored: HashSet<Uuid> = stored.into_iter().map(|(id, ..)| id).collect();
         for item in ready {
             let local_session_id = item.local_session_id;
             results[item.index] = Some(if stored.contains(&local_session_id) {
@@ -198,6 +209,8 @@ pub async fn batch(
             });
         }
     }
+
+    tx.commit().await?;
 
     for (index, first) in repeats {
         let answer = match results[first].clone() {
@@ -229,17 +242,25 @@ pub async fn delete(
     if body.local_session_ids.len() > TOMBSTONES_MAX_ITEMS {
         return Err(ApiError::field("local_session_ids", FieldError::OutOfRange));
     }
-    let deleted = sqlx::query(
-        "DELETE FROM game_sessions WHERE device_id = $1 AND user_id = $2 AND local_session_id = ANY($3)",
+    // One transaction: the delete and the rollup of the deleted sessions' days (ADR 0074).
+    let mut tx = state.db().begin().await?;
+    let deleted: Vec<(Uuid, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+        "DELETE FROM game_sessions WHERE device_id = $1 AND user_id = $2 AND local_session_id = ANY($3)
+         RETURNING user_game_id, started_at, ended_at",
     )
     .bind(device.device_id)
     .bind(device.user.id)
     .bind(&body.local_session_ids)
-    .execute(state.db())
-    .await?
-    .rows_affected();
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut changes = Changes::new();
+    for &(user_game_id, started_at, ended_at) in &deleted {
+        changes.add_session(user_game_id, started_at, ended_at);
+    }
+    changes.apply(&mut tx).await?;
+    tx.commit().await?;
     Ok(Json(TombstonesResponse {
-        deleted: u32::try_from(deleted).unwrap_or(u32::MAX),
+        deleted: u32::try_from(deleted.len()).unwrap_or(u32::MAX),
     }))
 }
 

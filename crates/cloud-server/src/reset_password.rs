@@ -149,7 +149,7 @@ pub struct Reset {
 }
 
 /// Finds the user by email (with `@`) or username, as login and registration normalize them.
-async fn find_user(
+pub(crate) async fn find_user(
     conn: &mut PgConnection,
     who: &str,
 ) -> Result<Option<(Uuid, String, bool)>, sqlx::Error> {

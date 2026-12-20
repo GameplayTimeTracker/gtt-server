@@ -238,6 +238,25 @@ pub async fn resolve(
     Ok(Json(ResolveResponse { results }))
 }
 
+/// The user's live user game with this ID, if any; with `lock`, its row is locked (`FOR NO KEY UPDATE`).
+async fn live_user_game(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    id: Uuid,
+    lock: bool,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let sql = if lock {
+        "SELECT id FROM user_games WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE"
+    } else {
+        "SELECT id FROM user_games WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL"
+    };
+    sqlx::query_scalar(sql)
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(&mut *conn)
+        .await
+}
+
 /// `POST /api/v1/devices/me/games/{local_game_id}:map` (bearer): the user's decision. Creates or replaces the mapping.
 pub async fn map(
     State(state): State<AppState>,
@@ -284,15 +303,12 @@ pub async fn map(
     let mut tx = state.db().begin().await?;
     let user_game = match (body.target, catalog) {
         (MapTarget::UserGameId(id), _) => {
-            // Locked, so it cannot be deleted under the new mapping.
-            let found: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM user_games WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE",
-            )
-            .bind(id)
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            found.ok_or(ApiError::NotFound)?
+            // Checked again under its row lock after the mapping, so it cannot be deleted under the new mapping. The
+            // lock comes after the sessions move: every write path writes sessions first and locks user games after,
+            // in ID order (crate::rollup).
+            live_user_game(&mut tx, user_id, id, false)
+                .await?
+                .ok_or(ApiError::NotFound)?
         }
         (MapTarget::SgdbId(_), Some(game)) => {
             games::user_game_for(&mut tx, user_id, game, &name, retention).await?
@@ -315,6 +331,11 @@ pub async fn map(
         body.imported,
     )
     .await?;
+    if matches!(body.target, MapTarget::UserGameId(_)) {
+        live_user_game(&mut tx, user_id, user_game, true)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+    }
     let user_game = games::load_user_game(&mut tx, user_id, user_game)
         .await?
         .ok_or_else(|| ApiError::internal(anyhow::anyhow!("a mapped user game vanished")))?;

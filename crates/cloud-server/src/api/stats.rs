@@ -1,9 +1,12 @@
 //! The user's own stats ([ADR 0048]), cookie only: `GET /api/v1/user-games/{id}`, `GET /api/v1/stats/games` and
 //! `GET /api/v1/stats/daily`. Every query is scoped by the user; another user's or a deleted user game is `404`.
 //!
-//! - **Totals** count the user's sessions of every visibility. Within one user game the overlap rule of [ADR 0010]
-//!   applies ([`stats::attribute`]); each source is rounded down to whole seconds, and the total is their sum plus the
-//!   imported offsets. `session_count` counts the stored rows, `last_played` is the latest `ended_at`.
+//! - **Totals** count the user's sessions of every visibility, read from the rollup's `all_*` columns
+//!   ([`crate::rollup`], [ADR 0055], [ADR 0074]): within one user game and UTC day the overlap rule of [ADR 0010]
+//!   applies, each source rounded down to whole seconds; each source's total is the sum of its days, and the total is
+//!   their sum plus the imported offsets. A total can be less than one merged over all time by under a second per
+//!   day. `session_count` is the number of sessions (each counted on the day it starts), `last_played` the latest
+//!   `ended_at`.
 //! - **Daily**: `from` and `to` are `YYYY-MM-DD`, both included, at most 366 days, in the IANA zone `tz` (bundled
 //!   database, DST included, [ADR 0022]). Each game's sessions are merged first, so overlapping play counts once, then
 //!   split into the local days. Offsets have no date and never appear. Every day is listed; a game appears on a day
@@ -18,6 +21,8 @@
 //! [ADR 0010]: ../../../../docs/decisions/0010-rankings-count-every-source.md
 //! [ADR 0022]: ../../../../docs/decisions/0022-time-zones-and-dst-for-stats.md
 //! [ADR 0048]: ../../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+//! [ADR 0055]: ../../../../docs/decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
+//! [ADR 0074]: ../../../../docs/decisions/0074-migration-0004-and-the-rollup.md
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -26,8 +31,8 @@ use axum::{
     extract::{Path, Query, State, rejection::QueryRejection},
 };
 use protocol::{
-    DailyStats, DailyStatsDay, DailyStatsQuery, GameSeconds, GameTotals, GameTotalsQuery,
-    SessionSource, SourceSeconds, Totals, UserGameDetail, WireTime,
+    DailyStats, DailyStatsDay, DailyStatsQuery, GameSeconds, GameTotals, GameTotalsQuery, Totals,
+    UserGameDetail, WireTime,
 };
 use sqlx::PgConnection;
 use time::OffsetDateTime;
@@ -38,7 +43,7 @@ use crate::{
     auth::AuthUser,
     error::{ApiError, FieldError, FieldErrors},
     games,
-    stats::{self, Interval, Millis},
+    stats::{self, Millis},
 };
 
 fn millis(time: OffsetDateTime) -> Millis {
@@ -54,24 +59,28 @@ fn query_error(_: QueryRejection) -> ApiError {
     ApiError::field("query", FieldError::InvalidBody)
 }
 
-#[derive(Default)]
-struct Acc {
-    intervals: Vec<Interval>,
-    count: u32,
-    last: Option<OffsetDateTime>,
-    offset: i64,
+/// A user game's sums over its rollup rows.
+type RollupSums = (Uuid, i64, i64, i64, i64, Option<OffsetDateTime>);
+
+fn clamp_u32(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
 }
 
-/// The totals of the user's user games (all, or one), by user game ID. A user game without sessions or offsets has
-/// no entry.
+/// The totals of the user's user games (all, or one), by user game ID, from the rollup's `all_*` columns and the
+/// imported offsets ([ADR 0074]). A user game without rollup rows or offsets has no entry.
+///
+/// [ADR 0074]: ../../../../docs/decisions/0074-migration-0004-and-the-rollup.md
 async fn totals(
     conn: &mut PgConnection,
     user_id: Uuid,
     only: Option<Uuid>,
 ) -> Result<HashMap<Uuid, Totals>, ApiError> {
-    let rows: Vec<(Uuid, OffsetDateTime, OffsetDateTime, String)> = sqlx::query_as(
-        "SELECT user_game_id, started_at, ended_at, source FROM game_sessions
-         WHERE user_id = $1 AND ($2::uuid IS NULL OR user_game_id = $2)",
+    let rows: Vec<RollupSums> = sqlx::query_as(
+        "SELECT user_game_id, sum(all_tracked_seconds)::bigint, sum(all_manual_seconds)::bigint,
+                sum(all_imported_seconds)::bigint, sum(all_session_count)::bigint, max(all_last_ended_at)
+         FROM user_game_daily_totals
+         WHERE user_id = $1 AND ($2::uuid IS NULL OR user_game_id = $2)
+         GROUP BY user_game_id",
     )
     .bind(user_id)
     .bind(only)
@@ -87,49 +96,28 @@ async fn totals(
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut by_game: HashMap<Uuid, Acc> = HashMap::new();
-    for (user_game, started_at, ended_at, source) in rows {
-        let acc = by_game.entry(user_game).or_default();
-        acc.intervals.push(Interval {
-            start: millis(started_at),
-            end: millis(ended_at),
-            // The column's CHECK allows only the three.
-            source: SessionSource::parse(&source).unwrap_or(SessionSource::Tracked),
-        });
-        acc.count = acc.count.saturating_add(1);
-        acc.last = acc.last.max(Some(ended_at));
+    let mut by_game: HashMap<Uuid, Totals> = HashMap::new();
+    for (user_game, tracked, manual, imported, count, last) in rows {
+        let last_played = last
+            .map(|time| {
+                WireTime::try_from(time)
+                    .map_err(|error| ApiError::internal(anyhow::anyhow!("{error}")))
+            })
+            .transpose()?;
+        let totals = by_game.entry(user_game).or_default();
+        totals.sources.tracked = clamp_u32(tracked);
+        totals.sources.manual = clamp_u32(manual);
+        totals.sources.imported = clamp_u32(imported);
+        totals.session_count = clamp_u32(count);
+        totals.last_played = last_played;
     }
     for (user_game, seconds) in offsets {
-        by_game.entry(user_game).or_default().offset = seconds;
+        by_game.entry(user_game).or_default().sources.offset = clamp_u32(seconds);
     }
-    by_game
-        .into_iter()
-        .map(|(user_game, acc)| {
-            let split = stats::attribute(&acc.intervals);
-            let sources = SourceSeconds {
-                tracked: stats::seconds(split.tracked),
-                manual: stats::seconds(split.manual),
-                imported: stats::seconds(split.imported),
-                offset: u32::try_from(acc.offset.max(0)).unwrap_or(u32::MAX),
-            };
-            let last_played = acc
-                .last
-                .map(|time| {
-                    WireTime::try_from(time)
-                        .map_err(|error| ApiError::internal(anyhow::anyhow!("{error}")))
-                })
-                .transpose()?;
-            Ok((
-                user_game,
-                Totals {
-                    total_seconds: sources.total(),
-                    sources,
-                    session_count: acc.count,
-                    last_played,
-                },
-            ))
-        })
-        .collect()
+    for totals in by_game.values_mut() {
+        totals.total_seconds = totals.sources.total();
+    }
+    Ok(by_game)
 }
 
 /// `GET /api/v1/user-games/{id}` (cookie): the user game with its totals.

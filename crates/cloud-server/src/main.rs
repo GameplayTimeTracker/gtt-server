@@ -5,6 +5,9 @@
 //! cloud-server healthcheck  GET /healthz on this server; exit 0 when it answers 200, otherwise 1 (ADR 0040)
 //! cloud-server reset-password <email-or-username>
 //!                           set a temporary password and print it once; exit 1 when it cannot (ADR 0049)
+//! cloud-server rebuild-totals [<email-or-username>]
+//!                           recompute the daily totals of every user, or of one, from the sessions; exit 1 when
+//!                           it cannot (ADR 0055, 0074)
 //! ```
 //!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
@@ -15,20 +18,22 @@ use anyhow::Context;
 use cloud_server::{
     AppState, Config, Embedded, Hasher, LocalBlobStore, app,
     config::{self, bind_from_env},
-    db, healthcheck, reset_password, server, warn_about_config,
+    db, healthcheck, reset_password, rollup, server, warn_about_config,
 };
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-const USAGE: &str =
-    "usage: cloud-server [serve | healthcheck | reset-password <email-or-username>]";
+const USAGE: &str = "usage: cloud-server [serve | healthcheck | reset-password <email-or-username> | \
+                     rebuild-totals [<email-or-username>]]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Serve,
     Healthcheck,
     ResetPassword(String),
+    /// All users, or the one named.
+    RebuildTotals(Option<String>),
 }
 
 /// Reads the command line without the program name. The error is the text for stderr.
@@ -52,6 +57,17 @@ fn parse_command(mut args: impl Iterator<Item = OsString>) -> Result<Command, St
                 ));
             }
         },
+        Some(arg) if arg == "rebuild-totals" => match args.next() {
+            None => Command::RebuildTotals(None),
+            Some(who) => match who.into_string() {
+                Ok(who) if !who.trim().is_empty() => Command::RebuildTotals(Some(who)),
+                _ => {
+                    return Err(format!(
+                        "cloud-server: rebuild-totals takes an email or a username, or nothing\n{USAGE}"
+                    ));
+                }
+            },
+        },
         Some(arg) => {
             return Err(format!("cloud-server: unknown command {arg:?}\n{USAGE}"));
         }
@@ -73,6 +89,7 @@ async fn main() -> anyhow::Result<ExitCode> {
         }
         Ok(Command::Healthcheck) => Ok(run_healthcheck().await),
         Ok(Command::ResetPassword(who)) => Ok(run_reset_password(&who).await),
+        Ok(Command::RebuildTotals(who)) => Ok(run_rebuild_totals(who.as_deref()).await),
         Err(usage) => {
             eprintln!("{usage}");
             Ok(ExitCode::from(2))
@@ -127,6 +144,38 @@ async fn run_reset_password(who: &str) -> ExitCode {
         }
         Err(error) => {
             eprintln!("reset-password: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `rebuild-totals` (ADR 0055, 0074). Like `reset-password`: the database URL only, no log subscriber, no audit row.
+/// The counts go to stdout, an error to stderr.
+async fn run_rebuild_totals(who: Option<&str>) -> ExitCode {
+    let result = async {
+        let options = config::database_from_env().context("invalid configuration")?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await
+            .context("cannot connect to the database")?;
+        let result = rollup::rebuild(&pool, who).await;
+        pool.close().await;
+        anyhow::Ok(result)
+    }
+    .await;
+    match result {
+        Ok(Ok(rebuilt)) => {
+            print!("{}", rollup::report(&rebuilt));
+            ExitCode::SUCCESS
+        }
+        Ok(Err(error)) => {
+            eprintln!("rebuild-totals: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("rebuild-totals: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -249,6 +298,23 @@ mod tests {
             &["reset-password", "  "],
             &["reset-password", "a", "b"],
             &["Reset-Password", "a"],
+        ] {
+            let text = parse(args).unwrap_err();
+            assert!(text.contains(USAGE), "{args:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn rebuild_totals_takes_at_most_one_name() {
+        assert_eq!(parse(&["rebuild-totals"]), Ok(Command::RebuildTotals(None)));
+        assert_eq!(
+            parse(&["rebuild-totals", "alice"]),
+            Ok(Command::RebuildTotals(Some("alice".to_owned())))
+        );
+        for args in [
+            &["rebuild-totals", ""][..],
+            &["rebuild-totals", " "],
+            &["rebuild-totals", "a", "b"],
         ] {
             let text = parse(args).unwrap_err();
             assert!(text.contains(USAGE), "{args:?}: {text}");
