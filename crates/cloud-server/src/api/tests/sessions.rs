@@ -214,48 +214,6 @@ db_test! {
 }
 
 db_test! {
-    async fn public_is_stored_only_when_the_user_allows_it_now(pool: PgPool) {
-        let server = Server::new(pool);
-        let (alice, _, tokens) = server.user_with_device("alice@example.com", "alice").await;
-        let (game, _) = server.local_game(&tokens.access, "Hades").await;
-        let stored = |id: Uuid| {
-            let pool = server.pool().clone();
-            async move {
-                sqlx::query_scalar::<_, String>("SELECT visibility FROM game_sessions WHERE local_session_id = $1")
-                    .bind(id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-            }
-        };
-        let send = |visibility: &'static str| {
-            let id = Uuid::now_v7();
-            (id, session(id, game, "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "tracked", visibility))
-        };
-
-        let (public, item) = send("public");
-        let (private, other) = send("private");
-        server.batch_ok(&tokens.access, json!([item, other])).await;
-        assert_eq!((stored(public).await.as_str(), stored(private).await.as_str()), ("public", "private"));
-
-        for (setting, expected) in [
-            ("UPDATE users SET default_visibility = 'private' WHERE id = $1", "private"),
-            (
-                "UPDATE users SET default_visibility = 'public', private_mode_until = now() + interval '1 hour' WHERE id = $1",
-                "private",
-            ),
-            ("UPDATE users SET private_mode_until = 'infinity' WHERE id = $1", "private"),
-            ("UPDATE users SET private_mode_until = now() - interval '1 hour' WHERE id = $1", "public"),
-        ] {
-            sqlx::query(setting).bind(alice).execute(server.pool()).await.unwrap();
-            let (id, item) = send("public");
-            server.batch_ok(&tokens.access, json!([item])).await;
-            assert_eq!(stored(id).await, expected, "{setting}");
-        }
-    }
-}
-
-db_test! {
     async fn a_deleted_or_unmapped_game_is_not_mapped(pool: PgPool) {
         let server = Server::new(pool);
         let (_, _, tokens) = server.user_with_device("alice@example.com", "alice").await;

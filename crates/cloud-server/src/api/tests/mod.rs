@@ -11,6 +11,7 @@ mod gc;
 mod hardening;
 mod login_limits;
 mod pairing;
+mod privacy;
 mod quota;
 mod register;
 mod reset_password;

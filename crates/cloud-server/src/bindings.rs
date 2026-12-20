@@ -15,7 +15,8 @@ use specta_typescript::Typescript;
 use protocol::{
     AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
     DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameTotals, GameTotalsQuery,
-    Platform, RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
+    Platform, PrivacySettings, PrivacyUpdate, PrivateSession, PrivateSessionRequest,
+    RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
     RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
     SessionSource, Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile,
     SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList, TrashListQuery,
@@ -114,6 +115,11 @@ fn types() -> Types {
         .register::<AdminUserGame>()
         .register::<SaveUnlockRequest>()
         .register::<SaveUnlock>()
+        // S2 ([ADR 0072], [ADR 0073]): the privacy settings and the private session.
+        .register::<PrivacySettings>()
+        .register::<PrivacyUpdate>()
+        .register::<PrivateSession>()
+        .register::<PrivateSessionRequest>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

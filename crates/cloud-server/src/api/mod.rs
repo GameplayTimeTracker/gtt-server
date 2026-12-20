@@ -18,6 +18,8 @@
 //! | `PUT /api/v1/admin/users/{id}/roles`           | `users.manage`                   | [`admin::set_roles`]        |
 //! | `POST /api/v1/admin/users/{id}/password-reset` | `users.manage`                   | [`admin::reset_password`]   |
 //! | `GET /api/v1/me/storage`                       | session or bearer                | [`storage::me`]             |
+//! | `GET /api/v1/me/privacy`                       | session or bearer                | [`privacy::get`]            |
+//! | `PATCH /api/v1/me/privacy`                     | session or bearer                | [`privacy::update`]         |
 //! | `GET /api/v1/admin/storage`                    | `storage.view`                   | [`storage::admin_overview`] |
 //! | `PUT /api/v1/admin/users/{id}/quota`           | `users.manage`                   | [`storage::set_quota`]      |
 //! | `GET /api/v1/admin/users/{id}/user-games`      | `files.read_any`                 | [`admin_saves::user_games`] |
@@ -81,6 +83,7 @@ pub mod downloads;
 pub mod games;
 pub mod me;
 pub mod oauth;
+pub mod privacy;
 pub mod register;
 pub mod retention;
 pub mod server_info;
@@ -224,6 +227,12 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/devices/me/games/{target}", post(games::map))
         .route("/api/v1/user-games", get(games::list))
         .route("/api/v1/me/storage", get(storage::me))
+        // Either credential on both methods (ADR 0072): the desktop reads it on every sync and sets the private
+        // session from the tray. A cookie `PATCH` still gets the full CSRF check.
+        .route(
+            "/api/v1/me/privacy",
+            get(privacy::get).patch(privacy::update),
+        )
         .route(
             "/api/v1/sessions:batch",
             post(sessions::batch).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),

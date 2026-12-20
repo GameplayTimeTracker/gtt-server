@@ -14,9 +14,11 @@
 //!   `(user_id, local_session_id)`.
 //! - A `local_session_id` that an earlier item of the same request has gets the earlier item's answer, with `stored`
 //!   turned into `duplicate`: the first one wins, and the same key always means the same session.
-//! - The stored visibility is `public` only when the item says `public`, the user's `default_visibility` is `public`
-//!   and `private_mode_until` is unset or past (the M6 rule of [ADR 0047]).
-//!
+//! - The stored visibility is `public` only when the item says `public` and no private-mode period of the user
+//!   overlaps `[started_at, ended_at)` ([ADR 0073], [`crate::privacy`]); one query checks every item. The
+//!   transaction first takes `FOR SHARE` on the user row, so a change of the privacy settings, which takes
+//!   `FOR NO KEY UPDATE` on it, either commits before the periods are read or waits until the batch commits, and
+//!   then hides the batch's sessions itself. This replaces the M6 rule of [ADR 0047].
 //! - The insert and the recompute of the rollup for the days of each stored session run in one transaction
 //!   ([`crate::rollup`], [ADR 0074]).
 //!
@@ -28,6 +30,7 @@
 //!
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0048]: ../../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+//! [ADR 0073]: ../../../../docs/decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
 //! [ADR 0074]: ../../../../docs/decisions/0074-migration-0004-and-the-rollup.md
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +56,7 @@ use crate::{
     api::ApiJson,
     auth::{AuthDevice, AuthUser},
     error::{ApiError, FieldError},
+    privacy,
     rollup::Changes,
 };
 
@@ -117,8 +121,10 @@ pub async fn batch(
         checked.push((index, session));
     }
 
-    // One transaction: the insert and the rollup of its days (ADR 0074).
+    // One transaction: the insert and the rollup of its days (ADR 0074). The user row first (`FOR SHARE`): a change of
+    // the privacy settings cannot write a period between the read of the periods and the commit (ADR 0073).
     let mut tx = state.db().begin().await?;
+    privacy::share_user(&mut tx, user_id).await?;
     // This device's mappings of the games in the batch, to live user games of this user.
     let local_games: Vec<Uuid> = checked
         .iter()
@@ -138,25 +144,27 @@ pub async fn batch(
     .await?
     .into_iter()
     .collect();
-    let may_be_public: bool = sqlx::query_scalar(
-        "SELECT default_visibility = 'public' AND (private_mode_until IS NULL OR private_mode_until <= now())
-         FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    // The public items that a period overlaps are stored private.
+    let public: Vec<(OffsetDateTime, OffsetDateTime)> = checked
+        .iter()
+        .filter(|(_, session)| session.visibility == Visibility::Public)
+        .map(|(_, session)| (session.started_at.into(), session.ended_at.into()))
+        .collect();
+    let mut hidden = privacy::overlaps_a_period(&mut tx, user_id, &public)
+        .await?
+        .into_iter();
 
     let mut ready = Vec::with_capacity(checked.len());
     for (index, session) in checked {
+        let visibility = match session.visibility {
+            Visibility::Public if !hidden.next().unwrap_or(true) => Visibility::Public,
+            _ => Visibility::Private,
+        };
         let Some(&user_game_id) = mappings.get(&session.local_game_id) else {
             results[index] = Some(SessionResult::NotMapped {
                 local_session_id: session.local_session_id,
             });
             continue;
-        };
-        let visibility = match session.visibility {
-            Visibility::Public if may_be_public => Visibility::Public,
-            _ => Visibility::Private,
         };
         ready.push(Ready {
             index,
@@ -245,7 +253,11 @@ pub async fn delete(
     // One transaction: the delete and the rollup of the deleted sessions' days (ADR 0074).
     let mut tx = state.db().begin().await?;
     let deleted: Vec<(Uuid, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
-        "DELETE FROM game_sessions WHERE device_id = $1 AND user_id = $2 AND local_session_id = ANY($3)
+        // The rows locked in ID order, as every write that locks several sessions does (`crate::privacy`).
+        "DELETE FROM game_sessions
+         WHERE id IN (
+             SELECT id FROM game_sessions WHERE device_id = $1 AND user_id = $2 AND local_session_id = ANY($3)
+             ORDER BY id FOR UPDATE)
          RETURNING user_game_id, started_at, ended_at",
     )
     .bind(device.device_id)

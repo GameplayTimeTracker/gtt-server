@@ -444,7 +444,12 @@ pub async fn apply_mapping(
     .await?;
     if let Some(old) = old.filter(|&old| old != user_game_id) {
         let moved: Vec<(OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
-            "UPDATE game_sessions SET user_game_id = $3 WHERE device_id = $1 AND user_game_id = $2 AND user_id = $4
+            // The rows locked in ID order, as every write that locks several sessions does (`crate::privacy`).
+            "UPDATE game_sessions SET user_game_id = $3
+             WHERE id IN (
+                 SELECT id FROM game_sessions WHERE device_id = $1 AND user_game_id = $2 AND user_id = $4
+                 ORDER BY id FOR NO KEY UPDATE)
+               AND user_game_id = $2
              RETURNING started_at, ended_at",
         )
         .bind(device_id)

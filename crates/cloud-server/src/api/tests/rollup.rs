@@ -19,7 +19,7 @@ use sqlx::PgPool;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{Server, pairing::Tokens};
+use super::{Server, pairing::Tokens, privacy};
 use crate::{
     games::{self, CatalogGame, Lookup},
     rollup::{self, RebuildError},
@@ -313,7 +313,7 @@ async fn actual_rollup(pool: &PgPool) -> BTreeMap<(Uuid, Date), RowValues> {
 }
 
 /// Every rollup row equals the fresh computation, and no other row exists. Returns the number of rows.
-async fn check_consistency(pool: &PgPool, step: &str) -> usize {
+pub(super) async fn check_consistency(pool: &PgPool, step: &str) -> usize {
     let expected = expected_rollup(pool).await;
     let actual = actual_rollup(pool).await;
     for (key, values) in &expected {
@@ -580,8 +580,36 @@ db_test! {
             set_game_id(&pool, w.ug_g, if round % 2 == 0 { Some(renamed) } else { None }).await;
             check_consistency(&pool, &format!("round {round}: game_id")).await;
 
-            // HOOK (next S2 task): a new private-mode period that stores the user's sessions as `private`
-            // (ADR 0073), through `PATCH /api/v1/me/privacy`, then check_consistency.
+            // A change of the privacy settings (ADR 0073), through `PATCH /api/v1/me/privacy`: first sessions that
+            // still run (they may end 5 minutes from now), so a new period stores some of them as `private`.
+            let now = ms(OffsetDateTime::now_utc());
+            let running: Vec<Value> = (0..4)
+                .map(|i| {
+                    let local = *rng.pick(&[w.l1, w.l2, w.l6]);
+                    let source = *rng.pick(&["tracked", "manual"]);
+                    let start = now - 1 - rng.next(7_200_000) as i64;
+                    session(local, start, now + 60_000 * (i + 1), source, "public")
+                })
+                .collect();
+            batch(&server, &w.d1.access, &running).await;
+            s1.items.extend(running);
+            check_consistency(&pool, &format!("round {round}: running sessions")).await;
+            for _ in 0..2 {
+                let change = rng
+                    .pick(&[
+                        json!({ "private_session": { "mode": "on" } }),
+                        json!({ "private_session": { "mode": "off" } }),
+                        json!({ "private_session": { "mode": "for", "hours": 1 + round } }),
+                        json!({ "default_visibility": "private" }),
+                        json!({ "default_visibility": "public" }),
+                        json!({ "default_visibility": "public", "private_session": { "mode": "off" } }),
+                    ])
+                    .clone();
+                let reply = server.patch("/api/v1/me/privacy", change).session(&w.alice_cookie).send().await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+                check_consistency(&pool, &format!("round {round}: privacy")).await;
+                privacy::check_no_public_session_in_a_period(&pool, &format!("round {round}: privacy")).await;
+            }
 
             // HOOK (the purge, ADR 0077): purge a deleted user, which deletes their rollup rows, then
             // check_consistency (and check that no row of the user is left).

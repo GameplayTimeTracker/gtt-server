@@ -22,6 +22,7 @@ pub mod healthcheck;
 pub mod invites;
 pub mod jobs;
 pub mod oauth;
+pub mod privacy;
 pub mod request_context;
 pub mod reset_password;
 pub mod retention;

@@ -16,14 +16,17 @@
 //! - **Lock order.** A write that changes several user games collects the days in [`Changes`] and recomputes them
 //!   with [`Changes::apply`], which locks the user games in the order of their IDs first. Every write path writes its
 //!   sessions first and locks the user games after, and the recompute takes no lock on sessions, so the two kinds of
-//!   lock cannot form a cycle.
+//!   lock cannot form a cycle. A write that locks several existing sessions locks them in ID order (`sessions:delete`,
+//!   a mapping that moves sessions, a new private-mode period), so two such writes cannot wait for each other in a
+//!   cycle either. The user row comes before all of them where a path takes it ([`crate::privacy`]).
 //! - **Every day** of one user game ([`recompute_user_game`]): after a change of `user_games.game_id` (the S3 catalog
 //!   merge), and for the rebuild ([`rebuild`], `cloud-server rebuild-totals`). It also deletes the rows of days that
 //!   no session overlaps.
 //!
 //! The write paths ([ADR 0074]): `sessions:batch` and `sessions:delete` ([`crate::api::sessions`]), a mapping that
-//! moves sessions ([`crate::games::apply_mapping`], used by `:map` and `games:resolve`). Later: a new private-mode
-//! period that stores sessions as `private` ([ADR 0073]), the purge of a deleted user, the S3 catalog merge. A new
+//! moves sessions ([`crate::games::apply_mapping`], used by `:map` and `games:resolve`), a new private-mode period
+//! that stores sessions as `private` ([`crate::privacy::change`], [ADR 0073]). Later: the purge of a deleted user, the
+//! S3 catalog merge. A new
 //! write path must call this module in its transaction and join the consistency test (`crate::api::tests::rollup`).
 //!
 //! [ADR 0010]: ../../../docs/decisions/0010-rankings-count-every-source.md

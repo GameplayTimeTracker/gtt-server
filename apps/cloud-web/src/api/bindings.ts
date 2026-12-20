@@ -330,6 +330,47 @@ export type PasswordResetRequest = {
 /**  The desktop's operating system, as stored on its device. */
 export type Platform = "windows" | "linux";
 
+/**  The answer of `GET` and `PATCH /api/v1/me/privacy`. */
+export type PrivacySettings = {
+	default_visibility: Visibility,
+	private_session: PrivateSession,
+	/**  `private` when `default_visibility` is `private` or a private session is on; else `public`. */
+	effective_visibility: Visibility,
+};
+
+/**
+ *  `PATCH /api/v1/me/privacy`: a missing field stays as it is. The answer is the [`PrivacySettings`] after the
+ *  change.
+ */
+export type PrivacyUpdate = {
+	default_visibility?: Visibility | null,
+	private_session?: PrivateSessionRequest | null,
+};
+
+/**
+ *  The private session as the server stores it, tagged by `mode`. A timed session whose end has passed reads as
+ *  `off`.
+ */
+export type PrivateSession = 
+/**  No private session. */
+{ mode: "off" } | 
+/**  On until the user turns it off. */
+{ mode: "on" } | 
+/**  On until `until`, by the server's clock. */
+{ mode: "until"; until: string };
+
+/**  The private session that a [`PrivacyUpdate`] sets, tagged by `mode`. Turning one on while one runs replaces it. */
+export type PrivateSessionRequest = 
+/**  Turns the private session off. */
+{ mode: "off" } | 
+/**  On until turned off. */
+{ mode: "on" } | 
+/**
+ *  On for [`PRIVATE_SESSION_MIN_HOURS`] to [`PRIVATE_SESSION_MAX_HOURS`] hours from the server's clock. A duration
+ *  instead of an end time keeps a wrong client clock out of it.
+ */
+{ mode: "for"; hours: number };
+
 /**  The `details` of `storage.quota_exceeded`, in bytes. */
 export type QuotaExceededDetails = {
 	quota_bytes: number,
