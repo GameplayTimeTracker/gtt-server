@@ -456,6 +456,14 @@ export type ServerInfo = {
 	 *  [ADR 0059]: ../../../docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
 	 */
 	save_storage?: boolean,
+	/**
+	 *  Whether the server has the social core: presence, the privacy routes, public profiles and rankings. An S2
+	 *  server always sends `true`. An older server does not send it and reads as `false`; a desktop then hides the
+	 *  private session and sends no presence ([ADR 0072]).
+	 * 
+	 *  [ADR 0072]: ../../../docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
+	 */
+	social?: boolean,
 };
 
 /**  One web session of the caller: `GET /api/v1/me/sessions`. */
