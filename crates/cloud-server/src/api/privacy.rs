@@ -51,7 +51,7 @@ pub async fn update(
     let changed = privacy::change(&mut tx, caller.user().id, &body)
         .await?
         .ok_or(ApiError::Unauthenticated)?;
+    // The `end` events of the live sessions that turned private go out with the commit (ADR 0075).
     tx.commit().await?;
-    // S2 presence: publish an `end` event to the feed for each of `changed.hidden_live_sessions` (ADR 0075).
     Ok(Json(changed.settings))
 }

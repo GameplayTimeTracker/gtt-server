@@ -185,7 +185,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -288,6 +288,15 @@ export type InviteStatus =
 /**  Unused, and past `expires_at`. */
 "expired";
 
+/**  One public live session in the feed. */
+export type LivePresence = {
+	/**  The live session. A heartbeat keeps it; a start after the session went stale gets a new one. */
+	id: string,
+	user: PublicUser,
+	game: PublicGame,
+	started_at: string,
+};
+
 /**  `POST /api/v1/auth/login`. */
 export type LoginRequest = {
 	email: string,
@@ -330,6 +339,23 @@ export type PasswordResetRequest = {
 /**  The desktop's operating system, as stored on its device. */
 export type Platform = "windows" | "linux";
 
+/**
+ *  The data of a [`PRESENCE_EVENT_END`]: the live session `id` of `user_id` ended, went stale, turned private, or its
+ *  user stopped being eligible.
+ */
+export type PresenceEnd = {
+	id: string,
+	user_id: string,
+};
+
+/**
+ *  `GET /api/v1/presence`, and the data of a [`PRESENCE_EVENT_SNAPSHOT`]: the public live sessions, newest start
+ *  first.
+ */
+export type PresenceFeed = {
+	entries: LivePresence[],
+};
+
 /**  The answer of `GET` and `PATCH /api/v1/me/privacy`. */
 export type PrivacySettings = {
 	default_visibility: Visibility,
@@ -370,6 +396,30 @@ export type PrivateSessionRequest =
  *  instead of an end time keeps a wrong client clock out of it.
  */
 { mode: "for"; hours: number };
+
+/**
+ *  A game as other users see it: always an identified game ([ADR 0071]).
+ * 
+ *  A verified game is named by the catalog. An unverified one is named by the player's own display name of that user
+ *  game, so two players of one unverified game may show it under two names.
+ * 
+ *  [ADR 0071]: ../../../docs/decisions/0071-s2-owner-decisions-deleted-user-game-saves-unverified-games-and-the-rolling-week.md
+ */
+export type PublicGame = {
+	/**  The catalog game. */
+	game_id: string,
+	name: string,
+	/**  Whether the catalog row is verified. Only verified games have shared stats and per-game rankings. */
+	verified: boolean,
+};
+
+/**  A user as other users see them. */
+export type PublicUser = {
+	id: string,
+	username: string,
+	/**  `null` when the user has not set one; the web UI shows the username then. */
+	display_name?: string | null,
+};
 
 /**  The `details` of `storage.quota_exceeded`, in bytes. */
 export type QuotaExceededDetails = {

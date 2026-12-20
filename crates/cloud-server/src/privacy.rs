@@ -8,7 +8,9 @@
 //!   user row (ADR 0073 § Periods, steps 1–4).
 //! - **When the private span grows** (a period is inserted, or the current one gets a later or no end), the same
 //!   transaction stores as `private` every `public` session of the user that overlaps the added span and recomputes
-//!   the rollup of their days ([`crate::rollup`]), and sets every `public` live session of the user to `private`.
+//!   the rollup of their days ([`crate::rollup`]), and sets every `public` live session of the user to `private`,
+//!   with an `end` event for each one of an identified game ([`crate::presence::notify_hidden`], sent when the
+//!   transaction commits).
 //!   Ending or shortening a period changes no stored session.
 //! - **Sessions** ([`crate::api::sessions`]): a synced session is stored `public` only when the desktop sent `public`
 //!   and no period of the user overlaps `[started_at, ended_at)` ([`overlaps_a_period`]).
@@ -18,7 +20,8 @@
 //! transaction, which can be earlier than a change that committed while this one waited for the lock.
 //!
 //! **Lock order**: the user row, then `game_sessions` rows (in ID order here), then `user_games` rows in ID order (the
-//! rollup). `sessions:batch` takes `FOR SHARE` on the user row before it reads the periods and inserts, and then
+//! rollup), then `live_sessions` rows in ID order. The presence `PUT` also takes the user row first
+//! ([`crate::presence::put_live`]). `sessions:batch` takes `FOR SHARE` on the user row before it reads the periods and inserts, and then
 //! follows the same order, so a batch and a change of the settings serialize on the user row and cannot wait for
 //! each other in a cycle. The other write paths of sessions (`sessions:delete`, a mapping that moves sessions) take
 //! no user row lock: they hold session rows, then user games, and never wait for the user row.
@@ -37,7 +40,7 @@ use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::rollup::Changes;
+use crate::{presence, rollup::Changes};
 
 /// The private session as stored, read at a time: a timed one whose end has passed is [`Stored::Off`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,8 +152,8 @@ pub async fn is_private_now(conn: &mut PgConnection, user_id: Uuid) -> Result<bo
 pub struct Changed {
     /// The settings after the change.
     pub settings: PrivacySettings,
-    /// The live sessions that were `public` and are now `private`: the feed sends an `end` event for each one after
-    /// the commit ([ADR 0075]).
+    /// The live sessions that were `public` and are now `private`. [`change`] sent an `end` event for each one of an
+    /// identified game in the transaction, so the feed gets them when it commits ([ADR 0075]).
     ///
     /// [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
     pub hidden_live_sessions: Vec<Uuid>,
@@ -236,7 +239,14 @@ pub async fn change(
     let mut changed = changed;
     if let Some((from, to)) = grown {
         changed.hidden_sessions = hide_sessions(conn, user_id, from, to).await?;
-        changed.hidden_live_sessions = hide_live_sessions(conn, user_id).await?;
+        let hidden = hide_live_sessions(conn, user_id).await?;
+        let shown: Vec<Uuid> = hidden
+            .iter()
+            .filter(|(_, shown)| *shown)
+            .map(|&(id, _)| id)
+            .collect();
+        presence::notify_hidden(conn, user_id, &shown).await?;
+        changed.hidden_live_sessions = hidden.into_iter().map(|(id, _)| id).collect();
     }
     Ok(Some(changed))
 }
@@ -339,14 +349,19 @@ async fn hide_sessions(
     Ok(hidden.len() as u64)
 }
 
-/// Sets every live session of the user to `private`. Returns the IDs of the ones that were `public`.
+/// Sets every live session of the user to `private`, locking them in ID order ([`crate::presence`]). Returns the IDs
+/// of the ones that were `public`, each with whether its game is identified, so the feed may have shown it.
 async fn hide_live_sessions(
     conn: &mut PgConnection,
     user_id: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    // S2 presence: the caller publishes an `end` event for each returned ID after the commit (ADR 0075).
-    sqlx::query_scalar(
-        "UPDATE live_sessions SET visibility = 'private' WHERE user_id = $1 AND visibility = 'public' RETURNING id",
+) -> Result<Vec<(Uuid, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE live_sessions SET visibility = 'private'
+         WHERE id IN (
+             SELECT id FROM live_sessions WHERE user_id = $1 AND visibility = 'public' ORDER BY id FOR UPDATE)
+           AND visibility = 'public'
+         RETURNING id, EXISTS (
+             SELECT 1 FROM user_games ug WHERE ug.id = live_sessions.user_game_id AND ug.game_id IS NOT NULL)",
     )
     .bind(user_id)
     .fetch_all(&mut *conn)

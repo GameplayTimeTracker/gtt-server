@@ -23,6 +23,7 @@
 //! | `PREFIX + 3` | [`TRASH_PURGE_AND_GC`]                    |
 //! | `PREFIX + 4` | [`RETENTION`]                             |
 //! | `PREFIX + 5` | [`ORPHAN_SWEEP`]                          |
+//! | `PREFIX + 6` | [`PRESENCE_STALE`]                        |
 //!
 //! [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
@@ -86,6 +87,16 @@ pub const ORPHAN_SWEEP: Job = Job {
     lock_key: LOCK_KEY_PREFIX + 5,
     interval: DAY,
     first_delay: MINUTE.saturating_mul(20),
+};
+
+/// Deleting stale live sessions ([`crate::presence::sweep_stale`], [ADR 0075]): every minute, the first at once.
+///
+/// [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
+pub const PRESENCE_STALE: Job = Job {
+    name: "presence stale",
+    lock_key: LOCK_KEY_PREFIX + 6,
+    interval: MINUTE,
+    first_delay: Duration::ZERO,
 };
 
 /// Runs `work` once under the job's advisory lock. `Ok(None)` when another holder had the lock and `work` did not
@@ -174,6 +185,7 @@ mod tests {
             TRASH_PURGE_AND_GC,
             RETENTION,
             ORPHAN_SWEEP,
+            PRESENCE_STALE,
         ];
         for (number, job) in (1..).zip(jobs) {
             assert_eq!(job.lock_key, LOCK_KEY_PREFIX + number, "{}", job.name);

@@ -10,7 +10,7 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::error::ApiError;
+use crate::{error::ApiError, presence};
 
 /// The columns that [`device_from_row`] reads. A macro, so `concat!` makes the queries static text.
 macro_rules! device_columns {
@@ -133,7 +133,8 @@ pub async fn update(
     Ok(())
 }
 
-/// Revokes a device and its session. `true` when the device was not revoked before. The caller checked the owner.
+/// Revokes a device and its session, and deletes its live sessions with their `end` events
+/// ([`presence::end_device`]). `true` when the device was not revoked before. The caller checked the owner.
 pub async fn revoke(conn: &mut PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
     let changed =
         sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
@@ -148,11 +149,13 @@ pub async fn revoke(conn: &mut PgConnection, id: Uuid) -> Result<bool, sqlx::Err
     .bind(id)
     .execute(&mut *conn)
     .await?;
+    presence::end_device(conn, id).await?;
     Ok(changed)
 }
 
-/// Revokes every device of the user and their sessions: after a password change, a password reset, or when an admin
-/// disables the user. Returns the number of devices that were not revoked before.
+/// Revokes every device of the user and their sessions, and deletes every live session of the user with their `end`
+/// events ([`presence::end_user`]): after a password change, a password reset, or when an admin disables the user.
+/// Returns the number of devices that were not revoked before.
 pub async fn revoke_all(conn: &mut PgConnection, user_id: Uuid) -> Result<u64, sqlx::Error> {
     let revoked = sqlx::query(
         "UPDATE devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
@@ -168,6 +171,7 @@ pub async fn revoke_all(conn: &mut PgConnection, user_id: Uuid) -> Result<u64, s
     .bind(user_id)
     .execute(&mut *conn)
     .await?;
+    presence::end_user(conn, user_id).await?;
     Ok(revoked)
 }
 

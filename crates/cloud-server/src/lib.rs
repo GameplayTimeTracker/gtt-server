@@ -22,7 +22,9 @@ pub mod healthcheck;
 pub mod invites;
 pub mod jobs;
 pub mod oauth;
+pub mod presence;
 pub mod privacy;
+pub mod public;
 pub mod request_context;
 pub mod reset_password;
 pub mod retention;
@@ -83,6 +85,8 @@ pub struct AppState {
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
     proxy_warning_sent: Arc<AtomicBool>,
+    /// Presence on this replica: the broadcast channel of the feed, its listener and the stream slots ([`presence`]).
+    presence: presence::PresenceHub,
 }
 
 impl AppState {
@@ -110,6 +114,7 @@ impl AppState {
             blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
             sgdb: None,
             proxy_warning_sent: Arc::default(),
+            presence: presence::PresenceHub::default(),
         }
     }
 
@@ -137,9 +142,13 @@ impl AppState {
     /// minutes, the trash purge and blob GC hourly, retention daily and the orphan sweep daily (each under its own
     /// job lock, [`gc`], [`retention`]), old SGDB cache rows daily
     /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
-    /// ([`games::spawn_verifier`]). `main` aborts them at shutdown.
+    /// ([`games::spawn_verifier`]). Also the presence listener ([`presence::PresenceHub::spawn_listener`]) and the
+    /// stale live sessions every minute ([`presence::spawn_stale`], under its job lock). `main` aborts them at
+    /// shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
         let mut tasks = vec![
+            self.presence.spawn_listener(&self.db),
+            presence::spawn_stale(self.db.clone()),
             auth::limits::spawn_pruner(&self.limits),
             oauth::spawn_cleanup(self.db.clone()),
             uploads::spawn_expiry(self.db.clone(), self.blobs.clone()),
@@ -171,6 +180,18 @@ impl AppState {
     pub(crate) fn with_chunk_slots(mut self, slots: slots::Slots) -> Self {
         self.chunk_slots = Arc::new(slots);
         self
+    }
+
+    /// Replaces the presence hub, for tests that shorten the stream timings or lower its limits.
+    #[cfg(test)]
+    pub(crate) fn with_presence(mut self, settings: presence::StreamSettings) -> Self {
+        self.presence = presence::PresenceHub::new(settings);
+        self
+    }
+
+    /// The presence hub of this replica.
+    pub fn presence(&self) -> &presence::PresenceHub {
+        &self.presence
     }
 
     /// The chunk slots of this replica.

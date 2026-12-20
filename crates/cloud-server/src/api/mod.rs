@@ -66,6 +66,10 @@
 //! | `PUT /api/v1/user-games/{id}/retention`        | session                          | [`retention::put`]          |
 //! | `GET /api/v1/snapshots/{id}/archive`           | session or bearer, `can_download`| [`downloads::archive`]      |
 //! | `GET /api/v1/blobs/{id}`                       | session or bearer, `can_download`| [`downloads::blob`]         |
+//! | `PUT /api/v1/presence/{local_game_id}`         | bearer                           | [`presence::put`]           |
+//! | `DELETE /api/v1/presence/{local_game_id}`      | bearer                           | [`presence::delete`]        |
+//! | `GET /api/v1/presence`                         | `stats.view_public`              | [`presence::feed`]          |
+//! | `GET /api/v1/presence/stream`                  | `stats.view_public`              | [`presence::stream`]        |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -83,6 +87,7 @@ pub mod downloads;
 pub mod games;
 pub mod me;
 pub mod oauth;
+pub mod presence;
 pub mod privacy;
 pub mod register;
 pub mod retention;
@@ -191,6 +196,10 @@ fn session_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/sessions", get(sessions::list))
         .route("/api/v1/stats/daily", get(stats::daily))
         .route("/api/v1/stats/games", get(stats::game_totals))
+        // The feed and its stream take only the cookie (ADR 0072). `stream` is a static segment and wins over the
+        // device's `{local_game_id}` in [`bearer_routes`].
+        .route("/api/v1/presence", get(presence::feed))
+        .route("/api/v1/presence/stream", get(presence::stream))
         // `GET` takes a bearer token too, but `GET` is never checked. `{target}` is the snapshot ID, or
         // `<id>:undelete` and `<id>:purge` for the cookie-only actions that share the path (ADR 0060), which is why
         // it is in this group. `trash` is a static segment and wins over `{target}`.
@@ -238,6 +247,11 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
             post(sessions::batch).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),
         )
         .route("/api/v1/sessions:delete", post(sessions::delete))
+        // Presence (ADR 0072, 0075): a device only, on both methods.
+        .route(
+            "/api/v1/presence/{local_game_id}",
+            put(presence::put).delete(presence::delete),
+        )
         .route("/api/v1/sgdb/search", get(sgdb::search))
         .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
         // The tus routes (ADR 0061): the version check first; `Tus-Resumable` on every answer comes from

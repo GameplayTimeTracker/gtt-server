@@ -83,6 +83,8 @@ pub enum ErrorCode {
     GamesSgdbUnknown,
     #[serde(rename = "games.offset_out_of_range")]
     GamesOffsetOutOfRange,
+    #[serde(rename = "games.not_mapped")]
+    GamesNotMapped,
     #[serde(rename = "sgdb.disabled")]
     SgdbDisabled,
     #[serde(rename = "sgdb.busy")]
@@ -127,6 +129,10 @@ pub enum ErrorCode {
     AdminUnlockRequired,
     #[serde(rename = "admin.confirmation_mismatch")]
     AdminConfirmationMismatch,
+    #[serde(rename = "presence.busy")]
+    PresenceBusy,
+    #[serde(rename = "presence.too_many")]
+    PresenceTooMany,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -163,6 +169,7 @@ impl ErrorCode {
             Self::DeviceRevoked => codes::DEVICES_REVOKED,
             Self::GamesSgdbUnknown => codes::GAMES_SGDB_UNKNOWN,
             Self::GamesOffsetOutOfRange => codes::GAMES_OFFSET_OUT_OF_RANGE,
+            Self::GamesNotMapped => codes::GAMES_NOT_MAPPED,
             Self::SgdbDisabled => codes::SGDB_DISABLED,
             Self::SgdbBusy => codes::SGDB_BUSY,
             Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
@@ -185,6 +192,8 @@ impl ErrorCode {
             Self::SnapshotsBusy => codes::SNAPSHOTS_BUSY,
             Self::AdminUnlockRequired => codes::ADMIN_UNLOCK_REQUIRED,
             Self::AdminConfirmationMismatch => codes::ADMIN_CONFIRMATION_MISMATCH,
+            Self::PresenceBusy => codes::PRESENCE_BUSY,
+            Self::PresenceTooMany => codes::PRESENCE_TOO_MANY,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -414,6 +423,20 @@ pub enum ApiError {
     /// [ADR 0064]: ../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
     #[error("the confirmation string does not match")]
     AdminConfirmationMismatch,
+    /// A presence write for a game that this device has not mapped, or whose user game is deleted ([ADR 0072]).
+    /// `409`; the desktop resolves the game again.
+    ///
+    /// [ADR 0072]: ../../../docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
+    #[error("this game is not mapped on this device")]
+    GamesNotMapped,
+    /// The replica holds its most presence streams ([ADR 0075]). `503`, `Retry-After: 30`.
+    ///
+    /// [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
+    #[error("the server holds too many live streams, try again later")]
+    PresenceBusy,
+    /// A new live session of a user who has [`protocol::PRESENCE_MAX_LIVE_PER_USER`] already. `409`.
+    #[error("too many games are live")]
+    PresenceTooMany,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -435,7 +458,8 @@ impl ApiError {
             Self::SgdbBusy { .. }
             | Self::UploadsBusy
             | Self::SnapshotsBusy
-            | Self::StorageDiskFull => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::StorageDiskFull
+            | Self::PresenceBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::SgdbUpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated
             | Self::TokenExpired
@@ -476,7 +500,9 @@ impl ApiError {
             | Self::UploadsOffsetMismatch { .. }
             | Self::UploadsNotOpen { .. }
             | Self::UploadsTooManyOpen
-            | Self::SnapshotsNotInTrash => StatusCode::CONFLICT,
+            | Self::SnapshotsNotInTrash
+            | Self::GamesNotMapped
+            | Self::PresenceTooMany => StatusCode::CONFLICT,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -533,6 +559,9 @@ impl ApiError {
             Self::SnapshotsBusy => ErrorCode::SnapshotsBusy,
             Self::AdminUnlockRequired => ErrorCode::AdminUnlockRequired,
             Self::AdminConfirmationMismatch => ErrorCode::AdminConfirmationMismatch,
+            Self::GamesNotMapped => ErrorCode::GamesNotMapped,
+            Self::PresenceBusy => ErrorCode::PresenceBusy,
+            Self::PresenceTooMany => ErrorCode::PresenceTooMany,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -541,6 +570,7 @@ impl ApiError {
         match self {
             Self::Busy | Self::UploadsBusy | Self::SnapshotsBusy => Some(1),
             Self::StorageDiskFull => Some(600),
+            Self::PresenceBusy => Some(30),
             Self::RateLimited { retry_after_secs } | Self::SgdbBusy { retry_after_secs } => {
                 Some((*retry_after_secs).max(1))
             }
@@ -719,6 +749,9 @@ mod tests {
             ErrorCode::SnapshotsBusy,
             ErrorCode::AdminUnlockRequired,
             ErrorCode::AdminConfirmationMismatch,
+            ErrorCode::GamesNotMapped,
+            ErrorCode::PresenceBusy,
+            ErrorCode::PresenceTooMany,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -831,6 +864,24 @@ mod tests {
         .await;
         assert_eq!(retry.as_deref(), Some("30"));
         assert_eq!(json["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn the_presence_errors_have_their_documented_status_code_and_retry_after() {
+        let (status, retry, json) = body_of(ApiError::PresenceBusy).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.as_deref(), Some("30"));
+        assert_eq!(json["code"], "presence.busy");
+
+        let (status, retry, json) = body_of(ApiError::PresenceTooMany).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(retry, None);
+        assert_eq!(json["code"], "presence.too_many");
+
+        let (status, retry, json) = body_of(ApiError::GamesNotMapped).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(retry, None);
+        assert_eq!(json["code"], "games.not_mapped");
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ mod gc;
 mod hardening;
 mod login_limits;
 mod pairing;
+mod presence;
 mod privacy;
 mod quota;
 mod register;
@@ -137,7 +138,11 @@ impl Server {
     }
 
     fn with(pool: PgPool, config: crate::Config, hasher: Arc<Hasher>) -> Self {
-        let state = state_with_config(pool, config, hasher, NoAssets);
+        Self::from_state(state_with_config(pool, config, hasher, NoAssets))
+    }
+
+    /// A server on this state, for tests that build it themselves (several replicas, other presence settings).
+    fn from_state(state: AppState) -> Self {
         Self {
             router: router_for(state.clone()),
             state,

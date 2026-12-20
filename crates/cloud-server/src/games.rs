@@ -41,7 +41,7 @@ use uuid::Uuid;
 use crate::{
     auth::limits::Limits,
     error::ApiError,
-    rollup,
+    presence, rollup,
     sgdb_proxy::{GameLookup, SgdbProxy},
 };
 
@@ -415,7 +415,8 @@ pub async fn current_mapping(
 
 /// Creates or replaces this device's mapping of a local game, then stores the imported offset. A replacement moves
 /// this device's sessions and imported offsets of the old user game to the new one, and recomputes the rollup of the
-/// moved days in both ([`rollup`]), which locks the two user games in ID order. Run it in a transaction.
+/// moved days in both ([`rollup`]), which locks the two user games in ID order, and ends this device's live session of
+/// the old user game ([`presence::end_device_game`]). Run it in a transaction.
 pub async fn apply_mapping(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -474,6 +475,8 @@ pub async fn apply_mapping(
             changes.add_session(user_game_id, started_at, ended_at);
         }
         changes.apply(conn).await?;
+        // The device's live session of the old user game ends, unless another local game still maps to it.
+        presence::end_device_game(conn, device_id, old).await?;
     }
     if let Some(offset) = imported {
         store_offset(conn, user_id, device_id, user_game_id, offset).await?;

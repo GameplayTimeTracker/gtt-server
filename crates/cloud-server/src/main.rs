@@ -227,10 +227,18 @@ async fn serve() -> anyhow::Result<()> {
     }
     // Prunes the rate limit state every minute (ADR 0039) and deletes expired grace rows and codes every 10 minutes
     // (ADR 0043); ends with the server.
+    // Also the presence listener and the stale job (ADR 0075).
     let housekeeping = state.spawn_housekeeping();
+    // Every presence stream ends when the shutdown starts: a stream never finishes on its own, and the drain waits
+    // for open requests (ADR 0075).
+    let presence = state.presence().clone();
+    let shutdown = async move {
+        shutdown_signal().await;
+        presence.shutdown();
+    };
     // The timeouts, the connection cap and the graceful shutdown (ADR 0042). The peer address feeds the client IP
     // (`cloud_server::request_context`).
-    server::serve(listener, app(state), options, shutdown_signal()).await;
+    server::serve(listener, app(state), options, shutdown).await;
 
     housekeeping.abort();
     pool.close().await;

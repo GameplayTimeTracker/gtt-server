@@ -6,6 +6,7 @@
 //!
 //! [ADR 0041]: ../../../docs/decisions/0041-the-m5-web-ui.md
 //! [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+//! [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 
 use std::path::Path;
 
@@ -15,12 +16,12 @@ use specta_typescript::Typescript;
 use protocol::{
     AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
     DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameTotals, GameTotalsQuery,
-    Platform, PrivacySettings, PrivacyUpdate, PrivateSession, PrivateSessionRequest,
-    RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
-    RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
-    SessionSource, Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile,
-    SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList, TrashListQuery,
-    TrashedSnapshot, UserGame, UserGameDetail, Visibility,
+    LivePresence, Platform, PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate,
+    PrivateSession, PrivateSessionRequest, PublicGame, PublicUser, RegistrationMode,
+    RetentionPolicy, RetentionRule, RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo,
+    SessionListItem, SessionListPage, SessionListQuery, SessionSource, Snapshot, SnapshotListPage,
+    SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, SourceSeconds, StorageUsage, Totals,
+    TrashList, TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail, Visibility,
 };
 
 use crate::{
@@ -120,6 +121,12 @@ fn types() -> Types {
         .register::<PrivacyUpdate>()
         .register::<PrivateSession>()
         .register::<PrivateSessionRequest>()
+        // S2 ([ADR 0075]): the "now playing" feed and its stream's events.
+        .register::<PublicUser>()
+        .register::<PublicGame>()
+        .register::<LivePresence>()
+        .register::<PresenceFeed>()
+        .register::<PresenceEnd>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

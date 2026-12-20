@@ -10,6 +10,7 @@
 //! each other at once are serialized, and the second gets `409 users.last_admin`.
 //!
 //! [ADR 0037]: ../../../../docs/decisions/0037-accounts-passwords-bootstrap-registration-invites.md
+//! [ADR 0077]: ../../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
 
 use axum::{
     Json,
@@ -36,7 +37,7 @@ use crate::{
     },
     devices,
     error::{ApiError, FieldError, FieldErrors},
-    invites,
+    invites, presence,
     request_context::RequestContext,
     settings,
     users::{self, NewUser},
@@ -152,8 +153,8 @@ pub async fn create_user(
 
 /// `PATCH /api/v1/admin/users/{id} {is_active?, display_name?}` → the user.
 ///
-/// Disabling revokes every session of the user in the same transaction; the auth extractor also refuses a disabled
-/// user at once. `409 users.cannot_disable_self`, `409 users.last_admin`. Audit `user.disable`, `user.enable`, or
+/// Disabling revokes every session and device of the user and deletes the user's live sessions, with their `end`
+/// events, in the same transaction ([ADR 0077]); the auth extractor also refuses a disabled user at once. `409 users.cannot_disable_self`, `409 users.last_admin`. Audit `user.disable`, `user.enable`, or
 /// `user.update` when only the display name changes; one entry with every changed field.
 pub async fn update_user(
     State(state): State<AppState>,
@@ -202,6 +203,9 @@ pub async fn update_user(
         details.insert("revoked_sessions".into(), json!(revoked));
         let revoked = devices::revoke_all(&mut tx, id).await?;
         details.insert("revoked_devices".into(), json!(revoked));
+        // The user's live sessions go, with their `end` events (ADR 0077). `revoke_all` already deleted the rows of
+        // the user's devices; this states the rule on its own.
+        presence::end_user(&mut tx, id).await?;
     }
     if let Some(display_name) = display_name
         && display_name != before.display_name
