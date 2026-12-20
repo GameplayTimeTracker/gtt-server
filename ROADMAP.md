@@ -64,17 +64,14 @@ downloads of several GiB over a real network (the zip writer was checked by hand
 below about 1.1 Mbit/s with smaller chunks, a full data volume in the middle of a write, the archives in Windows
 extractors, and the desktop side of the protocol, which comes with D1.
 
-## S2: Social and polish
+## S2: The social core
 
-**Needs:** C2 (the wire types of presence, profiles, rankings and the SGDB asset routes). The desktop side is D2.
+**Needs:** C2 (the wire types of presence, privacy, profiles and rankings). The desktop side is D2. S2 is the first
+half of M8; S3 is the second ([ADR 0070](docs/decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
 
 - Presence, the SSE feed, public profiles, shared stats for identified games.
 - Rankings: per game and overall, weekly and all-time.
 - Private session from the web UI. The desktop sets it from the tray in D2.
-- Profile pictures: upload, storage and serving, with two-way sync to the desktop.
-- SGDB proxy: the asset and image routes with the image cache, and its status for admins. Search and game lookup
-  came with M6 ([ADR 0046](docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)).
-- Admin catalog merge, quotas and audit log view.
 - The rollup with public and all-visibility seconds, which also serves the user's own totals, its consistency test
   and `cloud-server rebuild-totals`
   ([ADR 0055](docs/decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)).
@@ -83,7 +80,19 @@ extractors, and the desktop side of the protocol, which comes with D1.
 - A test of the presence relay with two replicas
   ([ADR 0053](docs/decisions/0053-several-replicas-with-limits-per-replica.md)).
 
-## S3: The first public release
+## S3: Profile pictures, SGDB images and admin tools
+
+**Needs:** S2 and C3 (the wire types of profile pictures, the SGDB asset routes, the catalog merge and the audit log).
+The desktop side is D2 ([ADR 0070](docs/decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
+
+- Profile pictures: upload, storage and serving, with two-way sync to the desktop.
+- SGDB proxy: the asset and image routes with the image cache, and its status for admins. Search and game lookup
+  came with M6 ([ADR 0046](docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)).
+- Admin catalog merge, which also rewrites the rollup of the merged games.
+- The audit log view. The admin quota pages were built in S1
+  ([ADR 0064](docs/decisions/0064-admin-storage-quotas-and-save-access.md)).
+
+## S4: The first public release
 
 - The image release workflow: a `v1.*` tag builds `amd64` and `arm64` on native runners, tests each, and pushes
   `ghcr.io/gameplaytimetracker/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless cosign
