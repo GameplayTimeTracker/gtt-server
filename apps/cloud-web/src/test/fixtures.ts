@@ -1,5 +1,10 @@
 import type {
   AdminUser,
+  PrivacySettings,
+  PublicProfile,
+  Ranking,
+  RankingEntry,
+  SourceSeconds,
   Device,
   InviteInfo,
   ServerInfo,
@@ -165,5 +170,65 @@ export const userStorage = (over: Partial<UserStorage> = {}): UserStorage => ({
   reserved_bytes: 0,
   snapshot_count: 4,
   trashed_snapshot_count: 1,
+  ...over,
+})
+
+/** A user who may see the social pages. */
+export const social = (over: Partial<User> = {}): User =>
+  user({ permissions: ['stats.view_public'], ...over })
+
+export const sources = (over: Partial<SourceSeconds> = {}): SourceSeconds => ({
+  tracked: 3600,
+  manual: 600,
+  imported: 1800,
+  offset: 0,
+  ...over,
+})
+
+export const privacy = (over: Partial<PrivacySettings> = {}): PrivacySettings => ({
+  default_visibility: 'public',
+  private_session: { mode: 'off' },
+  effective_visibility: 'public',
+  ...over,
+})
+
+export const BOB_ID = '33333333-3333-4333-8333-333333333333'
+
+export const publicProfile = (over: Partial<PublicProfile> = {}): PublicProfile => ({
+  user: { id: BOB_ID, username: 'bob', display_name: 'Bob Builder' },
+  member_since: '2026-12-02T10:00:00Z',
+  visible_to_others: true,
+  now_playing: [],
+  totals: {
+    week: { total_seconds: 6000, sources: sources() },
+    all_time: { total_seconds: 7200, sources: sources({ offset: 1200 }) },
+  },
+  games: [
+    {
+      game: { game_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', name: 'Hades', verified: true },
+      week: { total_seconds: 6000, sources: sources() },
+      all_time: { total_seconds: 7200, sources: sources({ offset: 1200 }) },
+    },
+  ],
+  ...over,
+})
+
+export const rankingEntry = (over: Partial<RankingEntry> = {}): RankingEntry => ({
+  rank: 1,
+  user: { id: BOB_ID, username: 'bob', display_name: 'Bob Builder' },
+  total_seconds: 6000,
+  sources: sources(),
+  ...over,
+})
+
+export const ranking = (over: Partial<Ranking> = {}): Ranking => ({
+  window: 'week',
+  by: 'total',
+  game: null,
+  from_day: '2026-12-14',
+  to_day: '2026-12-20',
+  computed_at: '2026-12-20T10:00:00Z',
+  entries: [rankingEntry()],
+  me: null,
   ...over,
 })

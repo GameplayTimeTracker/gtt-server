@@ -2,6 +2,7 @@
 // The user's own account: who they are, the display name, the password and the active web sessions.
 import { ref } from 'vue'
 import ChangePasswordForm from '../components/ChangePasswordForm.vue'
+import DeleteAccountForm from '../components/DeleteAccountForm.vue'
 import DisplayNameForm from '../components/DisplayNameForm.vue'
 import PageHeading from '../components/PageHeading.vue'
 import SessionList from '../components/SessionList.vue'
@@ -25,6 +26,11 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
         <dd>{{ sessionState.user.roles.join(', ') || 'none' }}</dd>
       </dl>
       <DisplayNameForm />
+      <p v-if="sessionState.user.permissions.includes('stats.view_public')">
+        <RouterLink to="user" :params="{ id: sessionState.user.id }"
+          >View your public profile</RouterLink
+        >
+      </p>
     </section>
 
     <section class="panel" aria-labelledby="password-title">
@@ -33,6 +39,11 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
     </section>
 
     <SessionList ref="sessions" />
+
+    <section class="panel" aria-labelledby="delete-title">
+      <h2 id="delete-title">Delete account</h2>
+      <DeleteAccountForm />
+    </section>
   </section>
 </template>
 

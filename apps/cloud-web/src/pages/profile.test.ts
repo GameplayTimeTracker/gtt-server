@@ -150,3 +150,91 @@ describe('the session of the page', () => {
     expect(document.title).toBe('Create an account – GTT Cloud')
   })
 })
+
+const DELETE_FIELD = 'Current password, to delete the account'
+
+describe('the profile page: public profile link and account deletion', () => {
+  const ME = user({ permissions: ['stats.view_public'] })
+  const withMe = () => ({ ...base(), 'GET /api/v1/me': json(ME) })
+
+  it('links to the own public profile', async () => {
+    mockApi(withMe())
+    await mountApp('/profile')
+    const a = [...document.querySelectorAll('a')].find(
+      (x) => x.textContent === 'View your public profile',
+    )
+    expect(a?.getAttribute('href')).toBe(`/users/${ME.id}`)
+  })
+
+  it('offers no link without the permission to see public pages', async () => {
+    mockApi(base())
+    await mountApp('/profile')
+    expect(text()).not.toContain('View your public profile')
+  })
+
+  it('explains the deletion, and asks for the password and a second confirmation', async () => {
+    const api = mockApi({ ...withMe(), 'POST /api/v1/me/delete': noContent() })
+    await mountApp('/profile')
+    expect(text()).toContain('disables it at once')
+    expect(text()).toContain('After 30 days')
+    expect(text()).toContain('an administrator can stop the deletion')
+    // An empty password does not even ask for the confirmation.
+    await button('Delete account').trigger('click')
+    await settle()
+    expect(alerts()).toEqual(['Enter your current password to delete the account.'])
+    expect(api.to('POST /api/v1/me/delete')).toHaveLength(0)
+
+    await fill(DELETE_FIELD, 'correct horse battery')
+    await button('Delete account').trigger('click')
+    await settle()
+    // Nothing is sent before the second step.
+    expect(api.to('POST /api/v1/me/delete')).toHaveLength(0)
+    await button('Yes, delete my account').trigger('click')
+    await settle()
+    const posts = api.to('POST /api/v1/me/delete')
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.body).toEqual({ current_password: 'correct horse battery' })
+    expect(posts[0]!.headers['X-GTT-CSRF']).toBe('1')
+    // The page forgets the user and goes to the login page.
+    expect(where()).toBe('/login')
+  })
+
+  it('lets the user cancel at the second step', async () => {
+    const api = mockApi({ ...withMe(), 'POST /api/v1/me/delete': noContent() })
+    await mountApp('/profile')
+    await fill(DELETE_FIELD, 'correct horse battery')
+    await button('Delete account').trigger('click')
+    await settle()
+    await button('Cancel').trigger('click')
+    await settle()
+    expect(api.to('POST /api/v1/me/delete')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('Yes, delete my account')
+    expect(where()).toBe('/profile')
+  })
+
+  it('says that the password is wrong (401) and stays on the page', async () => {
+    mockApi({ ...withMe(), 'POST /api/v1/me/delete': apiError('auth.invalid_credentials', 401) })
+    await mountApp('/profile')
+    await fill(DELETE_FIELD, 'wrong password!!')
+    await button('Delete account').trigger('click')
+    await settle()
+    await button('Yes, delete my account').trigger('click')
+    await settle()
+    expect(where()).toBe('/profile')
+    expect(alerts()).toEqual(['This is not your current password.'])
+    expect(field(DELETE_FIELD).attributes('aria-invalid')).toBe('true')
+    expect(document.body.textContent).not.toContain('Yes, delete my account')
+  })
+
+  it('shows another error in words', async () => {
+    mockApi({ ...withMe(), 'POST /api/v1/me/delete': apiError('users.last_admin', 409) })
+    await mountApp('/profile')
+    await fill(DELETE_FIELD, 'correct horse battery')
+    await button('Delete account').trigger('click')
+    await settle()
+    await button('Yes, delete my account').trigger('click')
+    await settle()
+    expect(alerts()[0]).toContain('last active admin')
+    expect(where()).toBe('/profile')
+  })
+})

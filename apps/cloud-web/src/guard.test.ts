@@ -14,6 +14,10 @@ const fileReader: GuardState = {
   info: serverInfo(),
   user: user({ roles: ['support'], permissions: ['files.read_any'] }),
 }
+const social: GuardState = {
+  info: serverInfo(),
+  user: user({ permissions: ['stats.view_public'] }),
+}
 const needsSetup: GuardState = { info: serverInfo({ setup_required: true }), user: null }
 const unknownInfo: GuardState = { info: null, user: null }
 
@@ -76,6 +80,19 @@ describe('the guard decides', () => {
     ['user, admin user saves', member, 'adminUserSaves', 'profile'],
     ['users.manage only, admin user saves', root, 'adminUserSaves', 'profile'],
     ['files.read_any, admin user saves', fileReader, 'adminUserSaves', true],
+    // The social pages need a login and `stats.view_public`; the privacy page needs only the login.
+    ['logged out, feed', noUser, 'feed', 'login'],
+    ['logged out, rankings', noUser, 'rankings', 'login'],
+    ['logged out, user', noUser, 'user', 'login'],
+    ['logged out, privacy', noUser, 'privacy', 'login'],
+    ['no permission, feed', member, 'feed', 'profile'],
+    ['no permission, rankings', member, 'rankings', 'profile'],
+    ['no permission, user', member, 'user', 'profile'],
+    ['no permission, privacy', member, 'privacy', true],
+    ['view_public, feed', social, 'feed', true],
+    ['view_public, rankings', social, 'rankings', true],
+    ['view_public, user', social, 'user', true],
+    ['must change, feed', mustChange, 'feed', 'changePassword'],
     // A forced password change comes before everything that needs a login.
     ['must change, profile', mustChange, 'profile', 'changePassword'],
     ['must change, admin users', mustChange, 'adminUsers', 'changePassword'],

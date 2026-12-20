@@ -71,3 +71,37 @@ const TRIGGERS: Record<string, string> = {
 
 /** What made a snapshot, for people. A trigger from a newer server shows as it is. */
 export const triggerLabel = (trigger: string): string => TRIGGERS[trigger] ?? trigger
+
+const clockFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** The time of day in local time, such as `18:30`. */
+export function formatClock(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : clockFormatter.format(date)
+}
+
+/** `18:30` when `value` is on the same local day as `now`, else the date and the time. */
+export function formatUntil(value: string, now: Date = new Date()): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return localDay(date) === localDay(now) ? formatClock(value) : formatDateTime(value)
+}
+
+/** The name that other users see: the display name, else the username. */
+export const publicName = (user: { username: string; display_name?: string | null }): string =>
+  user.display_name?.trim() ? user.display_name : user.username
+
+/** One or two capital letters for the avatar placeholder: the first letters of the first two words. */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return '?'
+  const letters =
+    words.length === 1
+      ? Array.from(words[0]!).slice(0, 2)
+      : words.slice(0, 2).map((w) => Array.from(w)[0]!)
+  return letters.join('').toUpperCase()
+}

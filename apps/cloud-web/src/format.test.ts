@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, triggerLabel } from './format'
+import { formatBytes, formatUntil, initials, publicName, triggerLabel } from './format'
 
 describe('formatBytes', () => {
   it('uses binary units', () => {
@@ -25,5 +25,28 @@ describe('triggerLabel', () => {
     expect(triggerLabel('auto')).toBe('Automatic')
     expect(triggerLabel('pre_restore')).toBe('Before a restore')
     expect(triggerLabel('future')).toBe('future')
+  })
+})
+
+describe('initials, publicName and formatUntil', () => {
+  it('takes the initials of the first two words, or the first two letters of one word', () => {
+    expect(initials('Ada Lovelace')).toBe('AL')
+    expect(initials('ada')).toBe('AD')
+    expect(initials('  a  b  c ')).toBe('AB')
+    expect(initials('x')).toBe('X')
+    expect(initials('')).toBe('?')
+  })
+
+  it('names a user by the display name, else the username', () => {
+    expect(publicName({ username: 'ada', display_name: 'Ada L' })).toBe('Ada L')
+    expect(publicName({ username: 'ada', display_name: null })).toBe('ada')
+    expect(publicName({ username: 'ada', display_name: '  ' })).toBe('ada')
+  })
+
+  it('shows the time of day on the same local day, and the date after it', () => {
+    const now = new Date(2026, 11, 20, 12, 0)
+    expect(formatUntil(new Date(2026, 11, 20, 18, 30).toISOString(), now)).toBe('18:30')
+    expect(formatUntil(new Date(2026, 11, 21, 2, 0).toISOString(), now)).toContain('2026')
+    expect(formatUntil('nonsense', now)).toBe('nonsense')
   })
 })

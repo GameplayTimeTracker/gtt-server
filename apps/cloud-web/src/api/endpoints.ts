@@ -10,11 +10,19 @@ import type {
   CreatedInvite,
   DailyStats,
   Device,
+  GameStats,
   GameTotals,
   CreateUserRequest,
   InviteInfo,
   LoginRequest,
   PasswordResetRequest,
+  PresenceFeed,
+  PrivacySettings,
+  PrivacyUpdate,
+  PublicProfile,
+  Ranking,
+  RankingBy,
+  RankingWindow,
   RegisterRequest,
   RegistrationSettings,
   RoleInfo,
@@ -172,3 +180,33 @@ export const getAdminSnapshot = (snapshotId: string) =>
 /** The link of the zip; the server writes an audit entry for each download. */
 export const adminArchiveUrl = (snapshotId: string) =>
   `${API}/admin/snapshots/${id(snapshotId)}/archive`
+
+// S2: privacy, presence, public profiles, rankings and account deletion (ADR 0072, ADR 0078).
+export const getPrivacy = () => api.get<PrivacySettings>(`${API}/me/privacy`)
+export const updatePrivacy = (body: PrivacyUpdate) =>
+  api.patch<PrivacySettings>(`${API}/me/privacy`, body)
+/** The public live sessions once; the stream (`presence/stream.ts`) keeps them current. */
+export const getPresence = () => api.get<PresenceFeed>(`${API}/presence`)
+/** The URL of the Server-Sent Events stream of the feed. */
+export const PRESENCE_STREAM_URL = `${API}/presence/stream`
+export const getPublicProfile = (userId: string) =>
+  api.get<PublicProfile>(`${API}/users/${id(userId)}`)
+export const getGameStats = (gameId: string) =>
+  api.get<GameStats>(`${API}/games/${id(gameId)}/stats`)
+/** A ranking: overall, or of one verified catalog game with `gameId`. */
+export function getRanking(query: {
+  window: RankingWindow
+  by: RankingBy
+  gameId?: string | null
+}): Promise<Ranking> {
+  const params = new URLSearchParams({ window: query.window, by: query.by })
+  if (query.gameId) params.set('game_id', query.gameId)
+  return api.get<Ranking>(`${API}/rankings?${params}`)
+}
+/** `POST /me/delete`: the account is disabled at once and purged later. A wrong password is a 401. */
+export const deleteMyAccount = (currentPassword: string) =>
+  api.post(`${API}/me/delete`, { current_password: currentPassword })
+export const deleteUser = (userId: string) =>
+  api.delete<AdminUser>(`${API}/admin/users/${id(userId)}`)
+export const cancelUserDeletion = (userId: string) =>
+  api.post<AdminUser>(`${API}/admin/users/${id(userId)}/cancel-deletion`)

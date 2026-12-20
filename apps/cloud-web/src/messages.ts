@@ -99,6 +99,16 @@ export function describeError(error: ApiError): string {
       return 'This is the last active admin. Make another user an admin first, then try again.'
     case 'users.cannot_disable_self':
       return 'You cannot disable your own account.'
+    case 'users.deletion_pending':
+      return 'This user is waiting to be deleted. Cancel the deletion first, then enable the user.'
+    case 'users.deletion_not_pending':
+      return 'This user is not waiting to be deleted. Reload the page.'
+    case 'presence.busy':
+      return 'The live feed is busy. It tries again in a moment.'
+    case 'presence.too_many':
+      return 'You already have 16 games running. End one first.'
+    case 'games.not_mapped':
+      return 'This device does not know that game yet. Open the game on the device again.'
     case 'devices.revoked':
       return 'This device was revoked. It cannot be changed any more.'
     case 'snapshots.not_in_trash':

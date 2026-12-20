@@ -1,16 +1,20 @@
 <script setup lang="ts">
 // One game: its totals with the breakdown by source, and its sessions, paged. Read-only (ADR 0048).
 import { useRoute } from '@gtt/ui/router'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { UserGameDetail } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getUserGame } from '../api/endpoints'
+import GameStatsPanel from '../components/GameStatsPanel.vue'
 import PageHeading from '../components/PageHeading.vue'
+import RankingPanel from '../components/RankingPanel.vue'
 import SessionTable from '../components/SessionTable.vue'
 import { useSessionFeed } from '../composables/useSessionFeed'
 import { formatDateTime, formatDuration } from '../format'
 import { describeError } from '../messages'
+import { VIEW_PUBLIC } from '../guard'
 import type { routes } from '../routes'
+import { hasPermission, sessionState } from '../stores/session'
 import NotFoundPage from './NotFoundPage.vue'
 
 const route = useRoute<typeof routes>()
@@ -19,6 +23,12 @@ const gameId = (route.params as { id?: string }).id ?? ''
 const detail = ref<UserGameDetail | null>(null)
 const error = ref<string | null>(null)
 const missing = ref(false)
+/** The shared stats and the ranking exist only for an identified game with a verified catalog row. */
+const sharedGameId = computed(() => {
+  const game = detail.value?.user_game
+  const allowed = hasPermission(sessionState.user, VIEW_PUBLIC)
+  return allowed && game?.game_id && game.verified ? game.game_id : null
+})
 const feed = useSessionFeed(() => gameId)
 
 onMounted(async () => {
@@ -67,6 +77,11 @@ onMounted(async () => {
           <dd>{{ formatDuration(detail.totals.sources.offset) }}</dd>
         </dl>
       </section>
+    </template>
+
+    <template v-if="sharedGameId">
+      <GameStatsPanel :game-id="sharedGameId" />
+      <RankingPanel :game-id="sharedGameId" title="Ranking" />
     </template>
 
     <section class="panel" aria-labelledby="sessions-title">

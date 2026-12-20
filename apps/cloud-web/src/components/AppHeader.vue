@@ -5,14 +5,15 @@ import { computed, ref } from 'vue'
 import { isApiError } from '../api/client'
 import { logout } from '../api/endpoints'
 import { describeError } from '../messages'
-import { adminHome } from '../guard'
+import { adminHome, VIEW_PUBLIC } from '../guard'
 import { clearPending } from '../oauth'
 import type { routes } from '../routes'
-import { clearSession, sessionState } from '../stores/session'
+import { clearSession, hasPermission, sessionState } from '../stores/session'
 
 const router = useRouter<typeof routes>()
 const user = computed(() => sessionState.user)
 const adminTarget = computed(() => adminHome(user.value))
+const social = computed(() => hasPermission(user.value, VIEW_PUBLIC))
 const error = ref<string | null>(null)
 const busy = ref(false)
 
@@ -47,7 +48,10 @@ async function logOut(): Promise<void> {
       <RouterLink to="saves">Saves</RouterLink>
       <RouterLink to="sessions">Sessions</RouterLink>
       <RouterLink to="stats">Stats</RouterLink>
+      <RouterLink v-if="social" to="feed">Now playing</RouterLink>
+      <RouterLink v-if="social" to="rankings">Rankings</RouterLink>
       <RouterLink to="devices">Devices</RouterLink>
+      <RouterLink to="privacy">Privacy</RouterLink>
       <RouterLink to="profile">Profile</RouterLink>
       <RouterLink v-if="adminTarget" :to="adminTarget">Admin</RouterLink>
     </nav>

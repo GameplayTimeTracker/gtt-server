@@ -9,7 +9,7 @@ import { ensureSession, hasPermission, sessionState } from './stores/session'
 
 type Name = keyof typeof routes
 /** A redirect goes to a page without params; the game pages and a user's saves need an ID. */
-export type Decision = true | { name: Exclude<Name, 'game' | 'save' | 'adminUserSaves'> }
+export type Decision = true | { name: Exclude<Name, 'game' | 'save' | 'adminUserSaves' | 'user'> }
 
 export interface GuardState {
   info: ServerInfo | null
@@ -37,6 +37,10 @@ const ADMIN_PERMISSION: Partial<Record<Name, string>> = {
   adminSettings: 'server.settings',
 }
 
+/** The permission that the social pages need (ADR 0078); the navigation hides them without it. */
+export const VIEW_PUBLIC = 'stats.view_public'
+const SOCIAL: ReadonlySet<Name> = new Set(['feed', 'user', 'rankings'])
+
 /** The first admin page the user may open, or `null` when they have no admin page. */
 export function adminHome(
   user: User | null,
@@ -60,6 +64,7 @@ export function decide(to: Name | null, { info, user }: GuardState): Decision {
   if (PUBLIC.has(name)) return true
   if (!user) return { name: 'login' }
   if (user.must_change_password && name !== 'changePassword') return { name: 'changePassword' }
+  if (SOCIAL.has(name) && !hasPermission(user, VIEW_PUBLIC)) return { name: 'profile' }
   const needed = ADMIN_PERMISSION[name]
   if (needed !== undefined && !hasPermission(user, needed)) return { name: 'profile' }
   return true

@@ -179,3 +179,155 @@ describe('the admin users page', () => {
     )
   })
 })
+
+const openDialog = async (name: string) => {
+  await button(`Delete ${name}`).trigger('click')
+  await settle()
+}
+const dialogButton = () => button('Delete user')
+
+describe('the admin users page: deletion', () => {
+  const PENDING = adminUser({
+    id: '99999999-9999-4999-8999-999999999999',
+    username: 'frank',
+    email: 'frank@example.com',
+    is_active: false,
+    deletion_requested_at: '2026-12-10T10:00:00Z',
+    purge_after: '2027-01-09T12:00:00Z',
+  })
+  const withPending = () => ({
+    ...base(),
+    'GET /api/v1/admin/users': json([ROOT_ROW, BOB, CAROL, PENDING]),
+  })
+  it('offers Delete for others but not for the own row', async () => {
+    mockApi(base())
+    await mountApp('/admin/users')
+    expect(row('root').querySelector('[aria-label="Delete root"]')).toBeNull()
+    expect(row('bob').querySelector('[aria-label="Delete bob"]')).not.toBeNull()
+  })
+
+  it('keeps the button disabled until the username matches exactly', async () => {
+    const api = mockApi({ ...base(), [`DELETE /api/v1/admin/users/${BOB.id}`]: json(BOB) })
+    await mountApp('/admin/users')
+    await openDialog('bob')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('After 30 days')
+    // The field has the focus.
+    expect(document.activeElement?.tagName).toBe('INPUT')
+    expect(dialogButton().attributes('disabled')).toBeDefined()
+    for (const typed of ['bo', 'Bob', 'bob ', 'bobb']) {
+      await fill('Type the username to confirm', typed)
+      expect(dialogButton().attributes('disabled')).toBeDefined()
+    }
+    await dialogButton().trigger('submit')
+    await settle()
+    expect(api.to(`DELETE /api/v1/admin/users/${BOB.id}`)).toHaveLength(0)
+    await fill('Type the username to confirm', 'bob')
+    expect(dialogButton().attributes('disabled')).toBeUndefined()
+  })
+
+  it('deletes the user and shows the pending state without Enable', async () => {
+    const api = mockApi({
+      ...base(),
+      [`DELETE /api/v1/admin/users/${BOB.id}`]: json({
+        ...BOB,
+        is_active: false,
+        deletion_requested_at: '2026-12-20T10:00:00Z',
+        purge_after: '2027-01-19T12:00:00Z',
+      }),
+    })
+    await mountApp('/admin/users')
+    await openDialog('bob')
+    await fill('Type the username to confirm', 'bob')
+    await dialogButton().trigger('click')
+    await settle()
+    const calls = api.to(`DELETE /api/v1/admin/users/${BOB.id}`)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.headers['X-GTT-CSRF']).toBe('1')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(row('bob').textContent).toContain('Deletion pending, purged on')
+    expect(row('bob').querySelector('[aria-label="Enable bob"]')).toBeNull()
+    expect(row('bob').querySelector('[aria-label="Delete bob"]')).toBeNull()
+    expect(row('bob').querySelector('[aria-label="Cancel the deletion of bob"]')).not.toBeNull()
+    expect(statuses().join(' ')).toContain('bob was disabled and will be deleted')
+  })
+
+  it('closes the dialog with Cancel and sends nothing', async () => {
+    const api = mockApi(base())
+    await mountApp('/admin/users')
+    await openDialog('bob')
+    await button('Cancel').trigger('click')
+    await settle()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(api.calls.filter((c) => c.method === 'DELETE')).toHaveLength(0)
+  })
+
+  it('shows the last-admin error in the row and keeps the dialog', async () => {
+    mockApi({
+      ...base(),
+      [`DELETE /api/v1/admin/users/${BOB.id}`]: apiError('users.last_admin', 409),
+    })
+    await mountApp('/admin/users')
+    await openDialog('bob')
+    await fill('Type the username to confirm', 'bob')
+    await dialogButton().trigger('click')
+    await settle()
+    expect(alerts()[0]).toContain('last active admin')
+    expect(row('bob').textContent).not.toContain('Deletion pending')
+  })
+
+  it('shows a pending deletion with its date, Cancel deletion and no Enable', async () => {
+    mockApi(withPending())
+    await mountApp('/admin/users')
+    const frank = row('frank')
+    expect(frank.textContent).toContain('Deletion pending, purged on')
+    expect(frank.textContent).toMatch(/purged on \w+ \d+, 2027|purged on .*2027/)
+    expect(frank.querySelector('[aria-label="Enable frank"]')).toBeNull()
+    expect(frank.querySelector('[aria-label="Cancel the deletion of frank"]')).not.toBeNull()
+  })
+
+  it('cancels a deletion', async () => {
+    const api = mockApi({
+      ...withPending(),
+      [`POST /api/v1/admin/users/${PENDING.id}/cancel-deletion`]: json({
+        ...PENDING,
+        is_active: true,
+        deletion_requested_at: null,
+        purge_after: null,
+      }),
+    })
+    await mountApp('/admin/users')
+    await button('Cancel the deletion of frank').trigger('click')
+    await settle()
+    const calls = api.to(`POST /api/v1/admin/users/${PENDING.id}/cancel-deletion`)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.headers['X-GTT-CSRF']).toBe('1')
+    expect(row('frank').textContent).not.toContain('Deletion pending')
+    expect(row('frank').querySelector('[aria-label="Disable frank"]')).not.toBeNull()
+    expect(statuses().join(' ')).toContain('The deletion of frank was cancelled')
+  })
+
+  it('shows 409 users.deletion_not_pending when the deletion is already gone', async () => {
+    mockApi({
+      ...withPending(),
+      [`POST /api/v1/admin/users/${PENDING.id}/cancel-deletion`]: apiError(
+        'users.deletion_not_pending',
+        409,
+      ),
+    })
+    await mountApp('/admin/users')
+    await button('Cancel the deletion of frank').trigger('click')
+    await settle()
+    expect(alerts()).toEqual(['This user is not waiting to be deleted. Reload the page.'])
+  })
+
+  it('explains users.deletion_pending in words', async () => {
+    mockApi({
+      ...base(),
+      [`PATCH /api/v1/admin/users/${CAROL.id}`]: apiError('users.deletion_pending', 409),
+    })
+    await mountApp('/admin/users')
+    await button('Enable carol').trigger('click')
+    await settle()
+    expect(alerts()[0]).toContain('Cancel the deletion first')
+  })
+})

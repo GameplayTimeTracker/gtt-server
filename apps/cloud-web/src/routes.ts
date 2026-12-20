@@ -1,4 +1,5 @@
 import { defineRoutes, type TypedRouterLink } from '@gtt/ui/router'
+import FeedPage from './pages/FeedPage.vue'
 import DevicesPage from './pages/DevicesPage.vue'
 import GamePage from './pages/GamePage.vue'
 import GamesPage from './pages/GamesPage.vue'
@@ -7,7 +8,9 @@ import InvitePage from './pages/InvitePage.vue'
 import LoginPage from './pages/LoginPage.vue'
 import NotFoundPage from './pages/NotFoundPage.vue'
 import OAuthAuthorizePage from './pages/OAuthAuthorizePage.vue'
+import PrivacyPage from './pages/PrivacyPage.vue'
 import ProfilePage from './pages/ProfilePage.vue'
+import RankingsPage from './pages/RankingsPage.vue'
 import RegisterPage from './pages/RegisterPage.vue'
 import SavePage from './pages/SavePage.vue'
 import SavesPage from './pages/SavesPage.vue'
@@ -15,6 +18,7 @@ import SessionsPage from './pages/SessionsPage.vue'
 import SetupPage from './pages/SetupPage.vue'
 import StatsPage from './pages/StatsPage.vue'
 import TrashPage from './pages/TrashPage.vue'
+import UserPage from './pages/UserPage.vue'
 
 export const routes = defineRoutes({
   // The guard always redirects `/` to the games or to the login, so this page never shows.
@@ -36,6 +40,11 @@ export const routes = defineRoutes({
   // The consent page of desktop pairing. It decides itself where a visitor who is not logged in goes (ADR 0043).
   oauthAuthorize: { path: '/oauth/authorize', component: OAuthAuthorizePage },
   profile: { path: '/profile', component: ProfilePage },
+  privacy: { path: '/privacy', component: PrivacyPage },
+  feed: { path: '/feed', component: FeedPage },
+  // The public profile of a user (ADR 0078); `/profile` is the caller's own account.
+  user: { path: '/users/:id', component: UserPage },
+  rankings: { path: '/rankings', component: RankingsPage },
   adminUsers: { path: '/admin/users', component: () => import('./pages/admin/AdminUsersPage.vue') },
   adminInvites: {
     path: '/admin/invites',
@@ -74,6 +83,10 @@ export const PAGE_TITLES: Record<keyof typeof routes, string> = {
   devices: 'Devices',
   oauthAuthorize: 'Connect a device',
   profile: 'Profile',
+  privacy: 'Privacy',
+  feed: 'Now playing',
+  user: 'Player',
+  rankings: 'Rankings',
   adminUsers: 'Users',
   adminInvites: 'Invites',
   adminStorage: 'Storage',
