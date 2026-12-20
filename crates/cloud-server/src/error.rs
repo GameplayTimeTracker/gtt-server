@@ -75,6 +75,8 @@ pub enum ErrorCode {
     DeletionPending,
     #[serde(rename = "users.deletion_not_pending")]
     DeletionNotPending,
+    #[serde(rename = "users.purge_due")]
+    PurgeDue,
     #[serde(rename = "oauth.invalid_grant")]
     InvalidGrant,
     #[serde(rename = "oauth.invalid_client")]
@@ -169,6 +171,7 @@ impl ErrorCode {
             Self::CannotDisableSelf => codes::USERS_CANNOT_DISABLE_SELF,
             Self::DeletionPending => codes::USERS_DELETION_PENDING,
             Self::DeletionNotPending => codes::USERS_DELETION_NOT_PENDING,
+            Self::PurgeDue => codes::USERS_PURGE_DUE,
             Self::InvalidGrant => codes::OAUTH_INVALID_GRANT,
             Self::InvalidClient => codes::OAUTH_INVALID_CLIENT,
             Self::UnsupportedGrantType => codes::OAUTH_UNSUPPORTED_GRANT_TYPE,
@@ -328,6 +331,11 @@ pub enum ApiError {
     /// A cancel of a deletion that is not pending.
     #[error("the user's deletion is not pending")]
     DeletionNotPending,
+    /// A cancel of a deletion whose purge is due: the purge may have deleted the user's files already ([ADR 0077]).
+    ///
+    /// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+    #[error("the user's purge is due; the deletion cannot be cancelled")]
+    PurgeDue,
     /// `/oauth/token`: a code that is unknown, used, expired or fails PKCE. `400 oauth.invalid_grant`.
     #[error("the authorization code is not valid")]
     InvalidCode,
@@ -512,6 +520,7 @@ impl ApiError {
             | Self::CannotDisableSelf
             | Self::DeletionPending
             | Self::DeletionNotPending
+            | Self::PurgeDue
             | Self::DeviceRevoked
             | Self::UploadsOffsetMismatch { .. }
             | Self::UploadsNotOpen { .. }
@@ -549,6 +558,7 @@ impl ApiError {
             Self::CannotDisableSelf => ErrorCode::CannotDisableSelf,
             Self::DeletionPending => ErrorCode::DeletionPending,
             Self::DeletionNotPending => ErrorCode::DeletionNotPending,
+            Self::PurgeDue => ErrorCode::PurgeDue,
             Self::InvalidCode | Self::InvalidRefreshToken => ErrorCode::InvalidGrant,
             Self::InvalidClient => ErrorCode::InvalidClient,
             Self::UnsupportedGrantType => ErrorCode::UnsupportedGrantType,
@@ -741,6 +751,7 @@ mod tests {
             ErrorCode::CannotDisableSelf,
             ErrorCode::DeletionPending,
             ErrorCode::DeletionNotPending,
+            ErrorCode::PurgeDue,
             ErrorCode::InvalidGrant,
             ErrorCode::InvalidClient,
             ErrorCode::UnsupportedGrantType,
@@ -884,6 +895,20 @@ mod tests {
         .await;
         assert_eq!(retry.as_deref(), Some("30"));
         assert_eq!(json["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn the_deletion_errors_have_their_documented_status_and_code() {
+        for (error, code) in [
+            (ApiError::DeletionPending, "users.deletion_pending"),
+            (ApiError::DeletionNotPending, "users.deletion_not_pending"),
+            (ApiError::PurgeDue, "users.purge_due"),
+        ] {
+            let (status, retry, json) = body_of(error).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(retry, None);
+            assert_eq!(json["code"], code);
+        }
     }
 
     #[tokio::test]

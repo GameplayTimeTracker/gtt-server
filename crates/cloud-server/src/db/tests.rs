@@ -803,3 +803,72 @@ db_test! {
         assert_eq!(sqlstate(insert(([0; 6], 0, None), "2026-01-02").await, "the same day"), UNIQUE_VIOLATION);
     }
 }
+
+db_test! {
+    migrations = false;
+    /// Migration 0004 gives every user who is private when it runs a private-mode period from then on: no end for a
+    /// private default or a private session without an end, the session's end for a timed one. Users who are public,
+    /// or whose timed private session is over, get none.
+    async fn migration_0004_turns_the_private_state_into_periods(pool: PgPool) {
+        let up_to_0003 = sqlx::migrate::Migrator::with_migrations(
+            MIGRATOR.iter().filter(|m| m.version <= 3).cloned().collect(),
+        );
+        up_to_0003.run(&pool).await.unwrap();
+        let mut users = std::collections::BTreeMap::new();
+        for (name, default, until) in [
+            ("public", "public", None),
+            ("default", "private", None),
+            ("on", "public", Some("infinity")),
+            ("timed", "public", Some("later")),
+            ("over", "public", Some("earlier")),
+            ("both", "private", Some("later")),
+        ] {
+            let id = insert_user(&pool, &format!("{name}@example.com"), name).await.unwrap();
+            sqlx::query(
+                "UPDATE users SET default_visibility = $2, private_mode_until = CASE $3
+                     WHEN 'infinity' THEN 'infinity'::timestamptz
+                     WHEN 'later' THEN now() + interval '2 hours'
+                     WHEN 'earlier' THEN now() - interval '1 hour' END
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(default)
+            .bind(until)
+            .execute(&pool)
+            .await
+            .unwrap();
+            users.insert(id, name);
+        }
+        let before: time::OffsetDateTime = sqlx::query_scalar("SELECT now()").fetch_one(&pool).await.unwrap();
+        MIGRATOR.run(&pool).await.unwrap();
+        let after: time::OffsetDateTime = sqlx::query_scalar("SELECT now()").fetch_one(&pool).await.unwrap();
+
+        let rows: Vec<(Uuid, time::OffsetDateTime, Option<time::OffsetDateTime>, bool)> = sqlx::query_as(
+            "SELECT p.user_id, p.started_at, p.ended_at, p.ended_at IS NOT DISTINCT FROM u.private_mode_until
+             FROM private_mode_periods p JOIN users u ON u.id = p.user_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let mut periods = std::collections::BTreeMap::new();
+        for (user, started_at, ended_at, ends_with_the_session) in rows {
+            assert!(started_at >= before.replace_nanosecond(0).unwrap() && started_at <= after, "{started_at}");
+            assert_eq!(started_at.nanosecond() % 1_000_000, 0, "whole milliseconds");
+            let end = match ended_at {
+                None => "none",
+                Some(_) if ends_with_the_session => "the session's end",
+                Some(_) => "another end",
+            };
+            assert!(periods.insert(users[&user], end).is_none());
+        }
+        assert_eq!(
+            periods,
+            std::collections::BTreeMap::from([
+                ("both", "none"),
+                ("default", "none"),
+                ("on", "none"),
+                ("timed", "the session's end"),
+            ])
+        );
+    }
+}

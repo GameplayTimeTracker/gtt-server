@@ -243,17 +243,31 @@ async fn a_producer_that_stops_without_finishing_makes_the_body_fail() {
 }
 
 #[tokio::test]
-async fn a_dropped_body_frees_its_slot_and_stops_the_producer() {
+async fn a_dropped_body_stops_the_producer_which_frees_its_slot() {
     let slots = DownloadSlots::default();
     let user = Uuid::new_v4();
     let (sender, body) = channel(DOWNLOAD_STALL_TIMEOUT, slots.try_acquire(user), None);
     assert_eq!(slots.held(user), 1);
     drop(body);
-    assert_eq!(slots.held(user), 0);
+    // The producer holds the slot until it stops.
+    assert_eq!(slots.held(user), 1);
     assert!(matches!(
         sender.send(Bytes::from_static(b"x")).await,
         Err(SendError::Closed)
     ));
+    drop(sender);
+    assert_eq!(slots.held(user), 0);
+}
+
+/// Waits until `user` holds `held` slots of `slots`.
+async fn wait_held(slots: &DownloadSlots, user: Uuid, held: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while slots.held(user) != held {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the slots are released");
 }
 
 #[tokio::test(start_paused = true)]
@@ -314,7 +328,7 @@ async fn a_blob_body_holds_its_slot_until_it_ends() {
         Uuid::new_v4(),
     );
     drop(body);
-    assert_eq!(slots.held(user), 0);
+    wait_held(&slots, user, 0).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -332,6 +346,52 @@ async fn a_blob_body_that_nobody_reads_ends_with_an_error_after_the_stall_timeou
     let frames = frames(body).await;
     assert_eq!(frames.len(), CHANNEL_CAPACITY + 1);
     assert!(frames.last().unwrap().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_blob_body_that_nobody_reads_frees_its_slot_at_the_stall_timeout() {
+    let slots = DownloadSlots::new(1);
+    let user = Uuid::new_v4();
+    let len = 1 << 30;
+    let reader: BlobReader = Box::pin(tokio::io::repeat(7).take(len));
+    let body = blob_body(
+        DOWNLOAD_STALL_TIMEOUT,
+        reader,
+        len,
+        slots.try_acquire(user).unwrap(),
+        Uuid::new_v4(),
+    );
+    // The client keeps its connection (the body) and reads nothing.
+    tokio::time::sleep(DOWNLOAD_STALL_TIMEOUT - Duration::from_secs(1)).await;
+    assert_eq!(slots.held(user), 1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(slots.held(user), 0);
+    assert!(slots.try_acquire(user).is_some());
+    // The body still ends with an error.
+    assert!(frames(body).await.last().unwrap().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_archive_body_that_nobody_reads_frees_its_slot_at_the_stall_timeout() {
+    let store = LocalBlobStore::temp();
+    let content = vec![9u8; 4 * CHANNEL_CAPACITY * CHUNK_SIZE];
+    let key = store_blob(&store, &content).await;
+    let mtime = rfc3339("2024-05-01T08:00:00Z");
+    let files = vec![archive_file("big.sav", key, content.len(), mtime)];
+    let slots = DownloadSlots::default();
+    let user = Uuid::new_v4();
+    let body = archive_body(
+        DOWNLOAD_STALL_TIMEOUT,
+        Arc::new(store),
+        files,
+        slots.try_acquire(user).unwrap(),
+        Uuid::new_v4(),
+    );
+    tokio::time::sleep(DOWNLOAD_STALL_TIMEOUT - Duration::from_secs(1)).await;
+    assert_eq!(slots.held(user), 1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(slots.held(user), 0);
+    assert!(frames(body).await.last().unwrap().is_err());
 }
 
 #[tokio::test(start_paused = true)]

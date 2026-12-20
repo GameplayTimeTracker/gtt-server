@@ -279,8 +279,8 @@ pub async fn delete_user(
 }
 
 /// `POST /api/v1/admin/users/{id}/cancel-deletion` → the user, active again ([ADR 0077]). The sessions and devices
-/// stay revoked. `409 users.deletion_not_pending` when no deletion is pending, `404` for an unknown user or a
-/// tombstone. Audit `user.delete_cancel`.
+/// stay revoked. `409 users.deletion_not_pending` when no deletion is pending, `409 users.purge_due` once the purge
+/// is due ([`deletion::cancel`]), `404` for an unknown user or a tombstone. Audit `user.delete_cancel`.
 pub async fn cancel_deletion(
     State(state): State<AppState>,
     context: RequestContext,

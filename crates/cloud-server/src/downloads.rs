@@ -13,8 +13,10 @@
 //! - **The archive** is a stored zip that the server writes itself, straight into the channel: see [`archive`], also
 //!   for why it does not use `async_zip`.
 //! - **Download slots.** At most [`ARCHIVES_PER_USER`] archive downloads and [`BLOBS_PER_USER`] blob downloads per
-//!   user on this replica ([ADR 0053], [ADR 0066]). The slot lives in the response body, so it is free when the body
-//!   ends, fails or is dropped.
+//!   user on this replica ([ADR 0053], [ADR 0066]). The slot lives in the producer's [`BodySender`], not in the
+//!   response body, so it is free when the producer ends: its last byte, a failure, a client gone (its next send
+//!   fails), or a stall timeout. A client that holds its connection and reads nothing cannot keep the slot past the
+//!   stall timeout.
 //!
 //! Choices that the ADRs leave open:
 //!
@@ -101,6 +103,9 @@ pub enum SendError {
 /// The producer's end of a download body ([`channel`]).
 #[derive(Debug)]
 pub struct BodySender {
+    /// Free when the producer drops its sender. Before `tx`: fields drop in order, so the slot is free by the time
+    /// the body sees its end.
+    _slot: Option<DownloadSlot>,
     tx: mpsc::Sender<Bytes>,
     done: Arc<AtomicBool>,
     stall: Duration,
@@ -123,8 +128,8 @@ impl BodySender {
     }
 }
 
-/// A download body: a bounded channel with a stall timeout of `stall` per send. `slot` is held until the body ends or
-/// is dropped. `len` is the exact length of the body, when it is known (a blob); the body never yields more.
+/// A download body: a bounded channel with a stall timeout of `stall` per send. The sender holds `slot` until the
+/// producer drops it (or [`BodySender::finish`]es). `len` is the exact length of the body, when it is known (a blob); the body never yields more.
 pub fn channel(
     stall: Duration,
     slot: Option<DownloadSlot>,
@@ -133,6 +138,7 @@ pub fn channel(
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
     let done = Arc::new(AtomicBool::new(false));
     let sender = BodySender {
+        _slot: slot,
         tx,
         done: done.clone(),
         stall,
@@ -142,7 +148,6 @@ pub fn channel(
         done,
         ended: false,
         remaining: len,
-        _slot: slot,
     };
     (sender, Body::new(body))
 }
@@ -153,14 +158,11 @@ struct ChannelBody {
     done: Arc<AtomicBool>,
     ended: bool,
     remaining: Option<u64>,
-    /// Released when the body ends ([`ChannelBody::end`]) or is dropped.
-    _slot: Option<DownloadSlot>,
 }
 
 impl ChannelBody {
     fn end(&mut self) {
         self.ended = true;
-        self._slot = None;
         self.rx.close();
     }
 }
@@ -272,7 +274,7 @@ async fn send_reader(
 }
 
 /// The body of a blob download: `len` bytes of `reader`, produced in its own task ([`channel`]), which holds `slot`
-/// until it ends or is dropped. `blob_id` names it in the log.
+/// until it ends. `blob_id` names it in the log.
 pub fn blob_body(
     stall: Duration,
     mut reader: BlobReader,

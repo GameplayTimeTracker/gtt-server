@@ -29,7 +29,7 @@
 //! **The guarantee**: in every committed state, no `public` session of a user overlaps a period of that user. A batch
 //! that commits first is seen by the change, whose update of the sessions runs after the batch's commit; a change
 //! that commits first is seen by the batch, whose read of the periods runs after it. Sessions stored before S2 keep
-//! their M6 visibility; no period exists before S2.
+//! their M6 visibility. Migration 0004 gives a user who was private when it ran a period from then on.
 //!
 //! [ADR 0073]: ../../../docs/decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
 
@@ -195,8 +195,8 @@ pub async fn change(
     let new_default = update.default_visibility.unwrap_or(old_default);
     let new_session = match update.private_session {
         None => old_session,
-        Some(PrivateSessionRequest::Off) => Stored::Off,
-        Some(PrivateSessionRequest::On) => Stored::On,
+        Some(PrivateSessionRequest::Off {}) => Stored::Off,
+        Some(PrivateSessionRequest::On {}) => Stored::On,
         Some(PrivateSessionRequest::For { hours }) => {
             Stored::Until(now + Duration::hours(i64::from(hours)))
         }

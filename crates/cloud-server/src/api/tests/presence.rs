@@ -6,10 +6,14 @@
 //! ([`Sse`]); a test that checks that nothing was sent makes a later, visible write and checks that its event comes
 //! first.
 //!
+//! A write that committed before a stream subscribed can reach the listener after it: its `start` then repeats an
+//! entry of the stream's snapshot (a client replaces it by ID). A test that writes before it opens a stream, or that
+//! gets a snapshot while writes go on, skips such repeats ([`Sse::next_new`]) and checks the rest as before.
+//!
 //! [ADR 0072]: ../../../../../docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
 //! [ADR 0075]: ../../../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 
-use std::{ops::Deref, time::Duration as StdDuration};
+use std::{ops::Deref, sync::Arc, time::Duration as StdDuration};
 
 use axum::{
     body::Body,
@@ -25,6 +29,7 @@ use uuid::Uuid;
 
 use super::{NoAssets, PASSWORD, Reply, Server, pairing::Tokens};
 use crate::{
+    auth::limits::PRESENCE_PER_DEVICE_BURST,
     error::ApiError,
     presence::{self, HubEvent, StreamSettings},
     testing::{config, db_test, hasher, state_with_config},
@@ -37,6 +42,11 @@ const WAIT: StdDuration = StdDuration::from_secs(10);
 
 fn wire(time: OffsetDateTime) -> String {
     WireTime::try_from(time).unwrap().to_string()
+}
+
+/// A `started_at` 2 s from now: after a private-mode period that ended just now.
+fn after_now() -> String {
+    wire(OffsetDateTime::now_utc().replace_millisecond(0).unwrap() + Duration::seconds(2))
 }
 
 /// A `started_at` this many minutes ago.
@@ -245,6 +255,16 @@ impl Sse {
         data
     }
 
+    /// The next event that is not a `start` equal to an entry of `known` (a repeat of a snapshot's entry).
+    async fn next_new(&mut self, known: &[Value]) -> (String, Value) {
+        loop {
+            let (name, data) = self.event().await;
+            if !(name == "start" && known.contains(&data)) {
+                return (name, data);
+            }
+        }
+    }
+
     /// The next event must be an `end` of this live session.
     async fn expect_end(&mut self, id: Uuid, user_id: Uuid) {
         let (name, data) = self.event().await;
@@ -359,6 +379,18 @@ async fn wait_until_gone(pool: &PgPool, pid: i32) {
         );
         tokio::time::sleep(StdDuration::from_millis(20)).await;
     }
+}
+
+/// Waits until the hub holds `open` streams: a stream's producer frees its slot when it notices that its body is
+/// gone.
+async fn wait_for_streams(hub: &presence::PresenceHub, open: usize) {
+    tokio::time::timeout(WAIT, async {
+        while hub.open_streams() != open {
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} streams, not {open}", hub.open_streams()));
 }
 
 /// The next hub event within [`WAIT`].
@@ -525,13 +557,119 @@ db_test! {
         assert_eq!(server.go_live(&alice.device.access, game, &started, "public").await, "private");
         assert!(server.feed(&alice.cookie).await.is_empty());
 
-        // A new live session after the end is public again.
+        // A new live session after the end is private while it overlaps the private session's period, and public
+        // when it starts after it.
         server.end_live(&alice.device.access, game).await;
-        assert_eq!(server.go_live(&alice.device.access, game, &started, "public").await, "public");
+        assert_eq!(server.go_live(&alice.device.access, game, &started, "public").await, "private");
+        server.end_live(&alice.device.access, game).await;
+        let after = after_now();
+        assert_eq!(server.go_live(&alice.device.access, game, &after, "public").await, "public");
         assert_eq!(server.live_row(user_game).await.unwrap().2, "public");
         // A private default makes it private.
         server.set_user("UPDATE users SET default_visibility = 'private' WHERE id = $1", alice.id).await;
-        assert_eq!(server.go_live(&alice.device.access, game, &started, "public").await, "private");
+        assert_eq!(server.go_live(&alice.device.access, game, &after, "public").await, "private");
+    }
+}
+
+db_test! {
+    /// A live session that started inside a private-mode period stays private after its row goes (the stale job) and
+    /// the desktop's next heartbeat, after the period, starts it again with the same `started_at`.
+    async fn a_live_session_that_started_while_private_stays_private_after_its_row_goes(pool: PgPool) {
+        let replica = Replica::new(pool).await;
+        let mut events = replica.hub().subscribe();
+        let viewer = replica.player("viewer").await;
+        let alice = replica.player("alice").await;
+        let (game, user_game) = replica.presence_game(&alice.device.access, Some(10), "Hades").await;
+        let (other, _) = replica.presence_game(&alice.device.access, Some(11), "Celeste").await;
+        let privacy = |mode: &str| json!({ "private_session": { "mode": mode } });
+
+        // A private session from 10 minutes ago; the game started 5 minutes ago, inside it.
+        let reply = replica.patch("/api/v1/me/privacy", privacy("on")).session(&alice.cookie).send().await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        sqlx::query("UPDATE private_mode_periods SET started_at = started_at - interval '10 minutes' WHERE user_id = $1")
+            .bind(alice.id).execute(replica.pool()).await.unwrap();
+        let started = minutes_ago(5);
+        assert_eq!(replica.go_live(&alice.device.access, game, &started, "public").await, "private");
+        let reply = replica.patch("/api/v1/me/privacy", privacy("off")).session(&alice.cookie).send().await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+
+        // The heartbeats stop for longer than the stale time: the row goes.
+        sqlx::query("UPDATE live_sessions SET last_heartbeat_at = now() - interval '181 seconds'")
+            .execute(replica.pool()).await.unwrap();
+        assert_eq!(presence::sweep_stale(replica.pool()).await.unwrap(), 1);
+        assert!(replica.live_row(user_game).await.is_none());
+
+        // The next heartbeat, with the same start: private, and not in the feed.
+        assert_eq!(replica.go_live(&alice.device.access, game, &started, "public").await, "private");
+        assert_eq!(replica.live_row(user_game).await.unwrap().2, "private");
+        assert!(replica.feed(&viewer.cookie).await.is_empty());
+
+        // A game that starts after the period is public; its start is the first event.
+        let after = after_now();
+        assert_eq!(replica.go_live(&alice.device.access, other, &after, "public").await, "public");
+        let HubEvent::Start(entry) = hub_event(&mut events).await else { panic!("a start") };
+        assert_eq!(entry.game.name, "Celeste");
+        assert_eq!(replica.feed(&viewer.cookie).await.len(), 1);
+        replica.stop().await;
+    }
+}
+
+db_test! {
+    /// A heartbeat that moves `started_at` of a public live session back into a past private-mode period turns it
+    /// private, with an `end`.
+    async fn a_heartbeat_that_moves_the_start_into_a_past_period_turns_the_live_session_private(pool: PgPool) {
+        let replica = Replica::new(pool).await;
+        let mut events = replica.hub().subscribe();
+        let alice = replica.player("alice").await;
+        let (game, user_game) = replica.presence_game(&alice.device.access, Some(10), "Hades").await;
+        // A private session from 30 to 20 minutes ago.
+        sqlx::query(
+            "INSERT INTO private_mode_periods (user_id, started_at, ended_at)
+             VALUES ($1, now() - interval '30 minutes', now() - interval '20 minutes')",
+        )
+        .bind(alice.id).execute(replica.pool()).await.unwrap();
+
+        assert_eq!(replica.go_live(&alice.device.access, game, &minutes_ago(10), "public").await, "public");
+        let id = start_id(&hub_event(&mut events).await);
+        let earlier = minutes_ago(25);
+        assert_eq!(replica.go_live(&alice.device.access, game, &earlier, "public").await, "private");
+        assert_eq!(hub_event(&mut events).await, HubEvent::End(protocol::PresenceEnd { id, user_id: alice.id }));
+        let (row_id, row_start, visibility) = replica.live_row(user_game).await.unwrap();
+        assert_eq!((row_id, wire(row_start), visibility.as_str()), (id, earlier, "private"));
+        // And it stays private when the start moves out again.
+        assert_eq!(replica.go_live(&alice.device.access, game, &minutes_ago(10), "public").await, "private");
+        replica.stop().await;
+    }
+}
+
+db_test! {
+    /// `PUT` and `DELETE` count against one limit per device: 30 at once, then one more every 2 s.
+    async fn presence_writes_are_limited_per_device(pool: PgPool) {
+        let server = Server::with_manual_clock(pool);
+        let alice = server.player("alice").await;
+        let second = server.pair(&alice.cookie, None).await;
+        let (game, _) = server.presence_game(&alice.device.access, None, "Hades").await;
+        let (other, _) = server.presence_game(&second.access, None, "Celeste").await;
+        let started = minutes_ago(1);
+        for n in 0..PRESENCE_PER_DEVICE_BURST {
+            if n % 2 == 0 {
+                server.go_live(&alice.device.access, game, &started, "public").await;
+            } else {
+                server.end_live(&alice.device.access, game).await;
+            }
+        }
+        let reply = server.put_presence(&alice.device.access, game, &started, "public").await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(reply.headers[header::RETRY_AFTER], "2");
+        let reply = server.delete(&presence_path(game)).bearer(&alice.device.access).send().await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        // Another device of the user has its own budget.
+        server.go_live(&second.access, other, &started, "public").await;
+        // One more every 2 s.
+        server.clock().advance(StdDuration::from_secs(2));
+        server.end_live(&alice.device.access, game).await;
+        let reply = server.put_presence(&alice.device.access, game, &started, "public").await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
 }
 
@@ -693,7 +831,12 @@ db_test! {
 
         let started = minutes_ago(3);
         replica.go_live(&alice.device.access, game, &started, "public").await;
-        let entry = sse.start().await;
+        // The listener may deliver the first start after the stream read its snapshot: a start of an entry that the
+        // snapshot holds already, which a client applies as a replacement.
+        let mut entry = sse.start().await;
+        if entry["id"] == snapshot[0]["id"] {
+            entry = sse.start().await;
+        }
         let (id, _, _) = replica.live_row(user_game).await.unwrap();
         assert_eq!(entry, json!({
             "id": id,
@@ -751,6 +894,30 @@ db_test! {
 }
 
 db_test! {
+    /// The producer holds the slot: a client that keeps its connection and never reads frees it at the lifetime.
+    async fn a_stream_whose_body_nobody_reads_frees_its_slot_after_its_lifetime(pool: PgPool) {
+        let settings = StreamSettings {
+            lifetime: StdDuration::from_millis(500),
+            ..StreamSettings::default()
+        };
+        let replica = Replica::start(pool, settings).await;
+        let viewer = replica.player("viewer").await;
+        let opened = tokio::time::Instant::now();
+        let response = replica.get(STREAM).session(&viewer.cookie).send_raw().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(replica.hub().open_streams(), 1);
+        wait_for_streams(replica.hub(), 0).await;
+        assert!(opened.elapsed() >= StdDuration::from_millis(500));
+        // The body, still held, has its frames and then ends.
+        let mut sse = Sse::new(response.into_body());
+        assert_eq!(sse.next().await, Frame::Retry(5000));
+        assert!(sse.snapshot().await.is_empty());
+        assert!(sse.ends_within(WAIT).await);
+        replica.stop().await;
+    }
+}
+
+db_test! {
     async fn the_shutdown_ends_every_stream(pool: PgPool) {
         let replica = Replica::new(pool).await;
         let viewer = replica.player("viewer").await;
@@ -792,14 +959,14 @@ db_test! {
         assert_eq!(reply.headers[header::RETRY_AFTER], "30");
         assert_eq!(replica.hub().open_streams(), 5);
 
-        // A dropped body frees its slot.
+        // A dropped body ends its producer, which frees the slot.
         alices.pop();
-        assert_eq!(replica.hub().open_streams(), 4);
+        wait_for_streams(replica.hub(), 4).await;
         let (bobs_second, _) = replica.stream(&bob.cookie).await;
         let reply = replica.get(STREAM).session(&alice.cookie).send().await;
         reply.assert_error(StatusCode::SERVICE_UNAVAILABLE, "presence.busy");
         drop((alices, bobs, bobs_second));
-        assert_eq!(replica.hub().open_streams(), 0);
+        wait_for_streams(replica.hub(), 0).await;
         let (again, _) = replica.stream(&alice.cookie).await;
         drop(again);
         replica.stop().await;
@@ -827,11 +994,49 @@ db_test! {
         let (name, _) = sse.event().await;
         assert_eq!(name, "end");
 
-        // A resync.
+        // A shared snapshot is sent as it is, without a read of the stream's own.
         let mut sse = replica.stream(&viewer.cookie).await.0;
-        replica.hub().publish(HubEvent::Resync);
+        let reads = replica.hub().snapshot_reads();
+        let feed = presence::read_feed(replica.pool()).await.unwrap();
+        replica.hub().publish(HubEvent::Snapshot(Arc::new(feed)));
         assert_eq!(entry_ids(&sse.snapshot().await), [id.as_str().unwrap()]);
+        assert_eq!(replica.hub().snapshot_reads(), reads);
         drop(sse);
+        replica.stop().await;
+    }
+}
+
+db_test! {
+    /// After a reconnect the listener reads one snapshot for every stream of the replica.
+    async fn a_reconnect_reads_one_snapshot_for_every_stream(pool: PgPool) {
+        let replica = Replica::new(pool).await;
+        let viewer = replica.player("viewer").await;
+        let alice = replica.player("alice").await;
+        let (game, _) = replica.presence_game(&alice.device.access, Some(10), "Hades").await;
+        replica.go_live(&alice.device.access, game, &minutes_ago(1), "public").await;
+        let mut streams = Vec::new();
+        for _ in 0..4 {
+            streams.push(replica.stream(&viewer.cookie).await.0);
+        }
+        let reads = replica.hub().snapshot_reads();
+
+        let old_pid = replica.hub().listener_pid().unwrap();
+        let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)").bind(old_pid)
+            .fetch_one(replica.pool()).await.unwrap();
+        assert!(killed);
+        for sse in &mut streams {
+            // A start of the entry may come first (a write before the stream opened); then the snapshot.
+            let (name, data) = sse.next_new(&[]).await;
+            let snapshot = if name == "start" { sse.snapshot().await } else {
+                assert_eq!(name, "snapshot", "{data}");
+                data["entries"].as_array().unwrap().clone()
+            };
+            assert_eq!(snapshot.len(), 1);
+            assert_eq!(snapshot[0]["game"]["name"], "Hades");
+        }
+        assert_ne!(replica.hub().listener_pid(), Some(old_pid));
+        assert_eq!(replica.hub().snapshot_reads(), reads + 1);
+        drop(streams);
         replica.stop().await;
     }
 }
@@ -861,7 +1066,9 @@ db_test! {
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
         replica.end_live(&alice.device.access, game).await;
 
-        // The stale job: only rows older than 3 minutes go; a private one sends nothing.
+        // The stale job: only rows older than 3 minutes go; a private one sends nothing. The sessions start after the
+        // private session's period.
+        let started = after_now();
         let (other, other_user_game) = replica.presence_game(&alice.device.access, Some(11), "Celeste").await;
         let (third, _) = replica.presence_game(&alice.device.access, Some(12), "Tunic").await;
         replica.go_live(&alice.device.access, game, &started, "public").await;
@@ -1071,10 +1278,12 @@ db_test! {
         let new_pid = b.hub().listener_pid().unwrap();
         assert_ne!(new_pid, old_pid);
 
-        // And B relays again.
+        // And B relays again. A write between the new `LISTEN` and the snapshot's read is in the snapshot and comes
+        // as a start too.
         a.end_live(&alice.device.access, game).await;
-        let id = entry["id"].as_str().unwrap().parse().unwrap();
-        sse.expect_end(id, alice.id).await;
+        let id: Uuid = entry["id"].as_str().unwrap().parse().unwrap();
+        let (name, data) = sse.next_new(std::slice::from_ref(&entry)).await;
+        assert_eq!((name.as_str(), data), ("end", json!({ "id": id, "user_id": alice.id })));
         drop(sse);
         a.stop().await;
         b.stop().await;

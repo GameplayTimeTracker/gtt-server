@@ -203,9 +203,14 @@ pub async fn succeed(
         .bind(new)
         .execute(&mut *conn)
         .await?;
-    // The device is the user's, so are its rows; the user filter is a second fence.
+    // The device is the user's, so are its rows; the user filter is a second fence. The sessions are locked in ID
+    // order, as every write that locks several sessions does (`crate::privacy`); `FOR UPDATE`, because `device_id`
+    // is in a unique key.
     for sql in [
-        "UPDATE game_sessions SET device_id = $2 WHERE device_id = $1 AND user_id = $3",
+        "UPDATE game_sessions SET device_id = $2
+         WHERE id IN (
+             SELECT id FROM game_sessions WHERE device_id = $1 AND user_id = $3 ORDER BY id FOR UPDATE)
+           AND device_id = $1",
         "UPDATE imported_offsets SET device_id = $2 WHERE device_id = $1 AND user_id = $3",
     ] {
         sqlx::query(sql)

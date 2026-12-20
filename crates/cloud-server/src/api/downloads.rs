@@ -6,7 +6,8 @@
 //!   `Content-Length`, `Accept-Ranges: bytes` and an `ETag` that is the quoted SHA-256; a range outside the file is
 //!   `416 request.range_not_satisfiable` with `Content-Range: bytes */<size>`.
 //!   A user who runs [`crate::downloads::BLOBS_PER_USER`] blob downloads on this replica gets `429 rate_limited` with
-//!   `Retry-After: 5` ([ADR 0066]); the slot is taken before the database is read and lives in the body.
+//!   `Retry-After: 5` ([ADR 0066]); the slot is taken before the database is read and lives in the producer task, so
+//!   a client that reads nothing frees it at the stall timeout.
 //! - `GET /api/v1/snapshots/{id}/archive` ([`archive`]): the session, or a device with `can_download`. The caller's
 //!   live snapshot (one in the trash, or of a deleted user game, is `404`) as a zip, chunked. A user who runs
 //!   [`crate::downloads::ARCHIVES_PER_USER`] archive downloads on this replica gets `429 rate_limited` with

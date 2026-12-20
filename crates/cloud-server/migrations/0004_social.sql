@@ -1,9 +1,10 @@
 -- S2: the social core. The deletion columns of `users`, private-mode periods, live sessions (presence) and the daily
 -- rollup of play per user game (ADR 0055, 0056, 0073, 0074; docs/data/cloud-schema.md).
 --
--- One migration per milestone, so every M8 table is here, also the ones that later S2 tasks fill. No seed data, and no
--- data change: the rollup starts empty, and a server that already holds sessions runs `cloud-server rebuild-totals`
--- once after the upgrade (ADR 0074).
+-- One migration per milestone, so every M8 table is here, also the ones that later S2 tasks fill. No seed data. One
+-- data change: a user who is private when the migration runs gets a private-mode period from now (below). The rollup
+-- starts empty, and a server that already holds sessions runs `cloud-server rebuild-totals` once after the upgrade
+-- (ADR 0074).
 --
 -- IDs are UUIDv7, made in Rust. Every time is timestamptz; the rollup's `day` is a UTC date.
 --
@@ -42,6 +43,19 @@ CREATE TABLE private_mode_periods (
     PRIMARY KEY (user_id, started_at),
     CONSTRAINT private_mode_periods_ended_after_start CHECK (ended_at > started_at)
 );
+
+-- The private state from before this migration, as a period from now: the server reads a user's privacy from the
+-- periods (the effective visibility of new sessions and live sessions), and no period existed before S2. A private
+-- default, or a private session without an end, gives a period without an end; a timed private session one that ends
+-- with it. On whole milliseconds, like every period that `crate::privacy` writes. Sessions stored before keep their
+-- visibility.
+INSERT INTO private_mode_periods (user_id, started_at, ended_at)
+SELECT id,
+       date_trunc('milliseconds', now()),
+       CASE WHEN default_visibility = 'private' OR private_mode_until = 'infinity' THEN NULL
+            ELSE private_mode_until END
+FROM users
+WHERE default_visibility = 'private' OR private_mode_until > now();
 
 -- Running sessions, for presence (ADR 0075). Kept apart from the history in `game_sessions`; a row goes when the
 -- desktop ends it or it goes stale.

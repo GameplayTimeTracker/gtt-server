@@ -511,7 +511,7 @@ db_test! {
             alice,
             &protocol::PrivacyUpdate {
                 default_visibility: None,
-                private_session: Some(protocol::PrivateSessionRequest::On),
+                private_session: Some(protocol::PrivateSessionRequest::On {}),
             },
         )
         .await

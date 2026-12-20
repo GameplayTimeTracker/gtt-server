@@ -24,7 +24,12 @@
 //!
 //! The files go before the rows, as [ADR 0077] says. The row lock is taken before the files rather than after them,
 //! so a cancel can never keep a user whose files are gone. A run that fails after step 2 leaves rows without files,
-//! of a user who is still pending past the purge time: the next run finds the user again and deletes the rest.
+//! of a user who is still pending past the purge time: the next run finds the user again and deletes the rest. A
+//! cancel of such a user, or of any user whose purge is due, is refused with `409 users.purge_due` ([`cancel`]).
+//!
+//! **Accepted:** the purge holds the user row lock and an open transaction (one pool connection) through the file
+//! I/O of step 2. A user with many blobs keeps the transaction open for as long as their files take to delete; only
+//! a write that locks that user row (a cancel, for one) waits for it, and the purge runs one user at a time.
 //!
 //! Every foreign key that points at a row the purge deletes is in [`PURGED_REFERENCES`]; a test compares that list
 //! with the database's catalog, so a new foreign key fails it until the purge handles it.
@@ -136,7 +141,10 @@ pub async fn request(
 
 /// Cancels the pending deletion of `user_id`, in the caller's transaction, under the same locks as [`request`]: the
 /// user is active again; the sessions and devices stay revoked. Audit `user.delete_cancel` with `actor`. `404` for an
-/// unknown user or a tombstone, `409 users.deletion_not_pending` when no deletion is pending.
+/// unknown user or a tombstone, `409 users.deletion_not_pending` when no deletion is pending, `409 users.purge_due`
+/// once the purge is due (`deletion_requested_at` more than `trash_days` days before the transaction's `now()`, the
+/// purge's own condition): a purge that deleted the files and then failed leaves the user pending, and a cancel then
+/// would keep an account whose saves are gone.
 pub async fn cancel(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -151,6 +159,14 @@ pub async fn cancel(
     let Some(requested_at) = before.deletion_requested_at else {
         return Err(ApiError::DeletionNotPending);
     };
+    let due: bool = sqlx::query_scalar("SELECT $1 < now() - make_interval(days => $2)")
+        .bind(requested_at)
+        .bind(i32::try_from(trash_days).unwrap_or(i32::MAX))
+        .fetch_one(&mut *conn)
+        .await?;
+    if due {
+        return Err(ApiError::PurgeDue);
+    }
     sqlx::query(
         "UPDATE users SET is_active = true, deletion_requested_at = NULL, updated_at = now() WHERE id = $1",
     )

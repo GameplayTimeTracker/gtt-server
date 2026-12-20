@@ -50,8 +50,7 @@ pub struct ArchiveFile {
     pub mtime: OffsetDateTime,
 }
 
-/// The body of an archive download, produced in its own task ([`channel`]). `slot` is held until the body ends or is
-/// dropped. `snapshot_id` names the download in the log.
+/// The body of an archive download, produced in its own task ([`channel`]), which holds `slot` until it ends. `snapshot_id` names the download in the log.
 pub fn archive_body(
     stall: Duration,
     store: Arc<dyn BlobStore>,

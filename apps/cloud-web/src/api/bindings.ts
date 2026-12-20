@@ -201,7 +201,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "users.deletion_pending" | "users.deletion_not_pending" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "users.deletion_pending" | "users.deletion_not_pending" | "users.purge_due" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -430,9 +430,12 @@ export type PrivateSession =
 
 /**  The private session that a [`PrivacyUpdate`] sets, tagged by `mode`. Turning one on while one runs replaces it. */
 export type PrivateSessionRequest = 
-/**  Turns the private session off. */
+/**
+ *  Turns the private session off. A struct variant without fields, so that `deny_unknown_fields` refuses extra
+ *  fields here too; a unit variant of an internally tagged enum would accept them.
+ */
 { mode: "off" } | 
-/**  On until turned off. */
+/**  On until turned off. A struct variant for the same reason. */
 { mode: "on" } | 
 /**
  *  On for [`PRIVATE_SESSION_MIN_HOURS`] to [`PRIVATE_SESSION_MAX_HOURS`] hours from the server's clock. A duration

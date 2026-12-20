@@ -15,6 +15,7 @@
 //! | SGDB checks of new IDs (`games:resolve`, `:map`) | user ID | The SGDB proxy limit's budget and map; spent → unverified (ADR 0046) |
 //! | New catalog rows (`games:resolve`, `:map`) | user ID | GCRA: 400 at once, then one more every 18 s (200 an hour), ADR 0045 |
 //! | Admin save unlocks (`POST /api/v1/admin/user-games/{id}/unlock`) | admin's user ID | GCRA: 10 at once, then one more every 6 s (10 a minute), ADR 0064 |
+//! | Presence writes (`PUT`, `DELETE /api/v1/presence/{local_game_id}`) | device ID | GCRA: 30 at once, then one more every 2 s (30 a minute) |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
@@ -102,6 +103,11 @@ pub const UNLOCK_PER_ADMIN_BURST: u32 = 10;
 ///
 /// [ADR 0064]: ../../../../docs/decisions/0064-admin-storage-quotas-and-save-access.md
 pub const UNLOCK_PER_ADMIN_PERIOD: Duration = Duration::from_secs(6);
+
+/// Presence writes (`PUT` and `DELETE /api/v1/presence/{local_game_id}`) per device: a burst of this many …
+pub const PRESENCE_PER_DEVICE_BURST: u32 = 30;
+/// … then one more each period: 30 a minute. The desktop sends one heartbeat per running game a minute.
+pub const PRESENCE_PER_DEVICE_PERIOD: Duration = Duration::from_secs(2);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -262,6 +268,7 @@ pub struct Limits {
     sgdb_per_user: Limiter<Uuid>,
     new_games_per_user: Limiter<Uuid>,
     unlock_per_admin: Limiter<Uuid>,
+    presence_per_device: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -278,6 +285,7 @@ impl std::fmt::Debug for Limits {
             .field("sgdb_per_user_keys", &self.sgdb_per_user.len())
             .field("new_games_per_user_keys", &self.new_games_per_user.len())
             .field("unlock_per_admin_keys", &self.unlock_per_admin.len())
+            .field("presence_per_device_keys", &self.presence_per_device.len())
             .finish_non_exhaustive()
     }
 }
@@ -331,6 +339,10 @@ impl Limits {
             ),
             unlock_per_admin: RateLimiter::hashmap_with_clock(
                 quota(UNLOCK_PER_ADMIN_BURST, UNLOCK_PER_ADMIN_PERIOD),
+                clock.clone(),
+            ),
+            presence_per_device: RateLimiter::hashmap_with_clock(
+                quota(PRESENCE_PER_DEVICE_BURST, PRESENCE_PER_DEVICE_PERIOD),
                 clock.clone(),
             ),
             clock,
@@ -398,6 +410,11 @@ impl Limits {
     /// The per-admin limit of the admin save unlock ([`crate::api::admin_saves::unlock`]): every attempt counts.
     pub fn check_unlock(&self, admin_id: Uuid) -> Result<(), ApiError> {
         check(&self.unlock_per_admin, &self.clock, admin_id)
+    }
+
+    /// The per-device limit of the presence writes ([`crate::api::presence`]): every `PUT` and `DELETE` counts.
+    pub fn check_presence(&self, device_id: Uuid) -> Result<(), ApiError> {
+        check(&self.presence_per_device, &self.clock, device_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -479,6 +496,7 @@ impl Limits {
             &self.sgdb_per_user,
             &self.new_games_per_user,
             &self.unlock_per_admin,
+            &self.presence_per_device,
         ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();

@@ -233,6 +233,30 @@ mod tests {
         }
     }
 
+    /// The files outside this folder that build public answers from its reads: the routes of rankings, game stats and
+    /// profiles, and the presence feed and its events.
+    const BUILDERS: &[(&str, &str)] = &[
+        ("src/api/public.rs", include_str!("../api/public.rs")),
+        ("src/api/presence.rs", include_str!("../api/presence.rs")),
+        ("src/presence.rs", include_str!("../presence.rs")),
+    ];
+
+    #[test]
+    fn no_file_that_builds_public_answers_names_a_column_of_every_visibility() {
+        let prefix = concat!("al", "l_");
+        // The wire name of the all-time window (a field of `PublicTotals`, a `window` of the rankings) is not a column.
+        let wire_name = concat!("al", "l_time");
+        for (name, text) in BUILDERS {
+            for (number, line) in text.lines().enumerate() {
+                assert!(
+                    !line.replace(wire_name, "").contains(prefix),
+                    "{name}:{}: `{prefix}` in a file that builds public answers: {line}",
+                    number + 1
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_source_test_reads_every_file_of_the_folder() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/public");

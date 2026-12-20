@@ -331,6 +331,48 @@ db_test! {
     }
 }
 
+db_test! {
+    /// Once the purge is due, the cancel is refused: a purge that deleted the files and then failed leaves the user
+    /// pending. Just before the due time, it works.
+    async fn a_cancel_is_refused_once_the_purge_is_due(pool: PgPool) {
+        let server = Server::new(pool);
+        let (_, admin) = server.admin().await;
+        let (alice, _) = server.logged_in("alice@example.com", "alice").await;
+        let days = i32::try_from(server.state.config().trash_retention_days).unwrap();
+        let backdate = async |offset: &str| {
+            sqlx::query(
+                "UPDATE users SET deletion_requested_at = now() - make_interval(days => $2) + $3::interval WHERE id = $1",
+            )
+            .bind(alice)
+            .bind(days)
+            .bind(offset)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        };
+
+        // A minute before the due time.
+        assert_eq!(server.delete_user(&admin, alice).await.status, StatusCode::OK);
+        backdate("1 minute").await;
+        let reply = server.cancel_deletion(&admin, alice).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        assert!(server.active(alice).await);
+
+        // A second past it.
+        assert_eq!(server.delete_user(&admin, alice).await.status, StatusCode::OK);
+        backdate("-1 second").await;
+        server.cancel_deletion(&admin, alice).await.assert_error(StatusCode::CONFLICT, "users.purge_due");
+        assert!(!server.active(alice).await);
+        let pending: bool = sqlx::query_scalar("SELECT deletion_requested_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(alice)
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+        assert!(pending);
+        assert_eq!(server.audit().await.pop().unwrap().action, "user.delete_request");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The purge
 
@@ -601,10 +643,22 @@ db_test! {
         let blob = server.upload_all(&tokens.access, &data(100, 1)).await;
         let key = server.blob_row(blob).await.storage_key;
         assert_eq!(server.delete_user(&admin, alice).await.status, StatusCode::OK);
-        server.backdate_deletion(alice, 40).await;
+        // A day before the purge is due (once it is due, the cancel is refused: `a_cancel_is_refused_once_the_purge_is_due`).
+        let days = i64::from(server.state.config().trash_retention_days) - 1;
+        server.backdate_deletion(alice, days).await;
         assert_eq!(server.cancel_deletion(&admin, alice).await.status, StatusCode::OK);
 
-        assert_eq!(server.purge().await, deletion::PurgeReport::default());
+        // Not even a run a week later purges the user.
+        let later = OffsetDateTime::now_utc() + Duration::days(7);
+        let report = deletion::purge_due(
+            server.pool(),
+            server.state.blobs().as_ref(),
+            server.state.config().trash_retention_days,
+            later,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report, deletion::PurgeReport::default());
         assert!(!server.tombstone(alice).await);
         assert!(server.active(alice).await);
         assert!(server.files().await.0.contains(&key));

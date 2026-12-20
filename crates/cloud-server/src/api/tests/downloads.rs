@@ -26,6 +26,18 @@ use crate::{
     testing::{db_test, state_with_config},
 };
 
+/// Waits until `user` holds `held` slots of `slots`: a download's producer frees its slot when it notices that the
+/// body is gone.
+async fn wait_held(slots: &DownloadSlots, user: Uuid, held: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while slots.held(user) != held {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} slots held, not {held}", slots.held(user)));
+}
+
 fn blob_uri(id: Uuid) -> String {
     format!("/api/v1/blobs/{id}")
 }
@@ -462,6 +474,7 @@ db_test! {
         assert_eq!(again.status(), StatusCode::OK);
         assert_eq!(download().await.status(), StatusCode::TOO_MANY_REQUESTS);
         drop(second);
+        wait_held(server.state.download_slots(), alice, 1).await;
         let last = download().await;
         assert_eq!(last.status(), StatusCode::OK);
         assert_eq!(server.state.download_slots().held(alice), 2);
@@ -485,7 +498,7 @@ db_test! {
             router: router_for(state.clone()),
             state,
         };
-        let (_, tokens, _, snapshot) = server
+        let (alice, tokens, _, snapshot) = server
             .alice_snapshot("Hades", &[("a.sav", &data(512 * 1024, 8), "2024-05-01T08:00:00Z")])
             .await;
         let first = server.download(&archive_uri(snapshot), &tokens.access).send_raw().await;
@@ -493,6 +506,7 @@ db_test! {
         let reply = server.download(&archive_uri(snapshot), &tokens.access).send().await;
         assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
         drop(first);
+        wait_held(server.state.download_slots(), alice, 0).await;
         let reply = server.download(&archive_uri(snapshot), &tokens.access).send().await;
         assert_eq!(reply.status, StatusCode::OK);
     }
@@ -572,7 +586,7 @@ db_test! {
             state,
         };
         let content = data(512 * 1024, 11);
-        let (_, tokens, _, _) = server
+        let (alice, tokens, _, _) = server
             .alice_snapshot("Hades", &[("a.sav", &content, "2024-05-01T08:00:00Z")])
             .await;
         let blob = server.upload_all(&tokens.access, &content).await;
@@ -584,6 +598,7 @@ db_test! {
         assert_eq!(reply.headers.get(header::RETRY_AFTER).unwrap(), "5");
         // The archive slots are their own.
         drop(first);
+        wait_held(server.state.blob_download_slots(), alice, 0).await;
         let reply = server.download(&blob_uri(blob), &tokens.access).send().await;
         assert_eq!(reply.status, StatusCode::OK);
     }

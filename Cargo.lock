@@ -1457,8 +1457,8 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.3.0"
-source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.3.0#52d8d34614f40be6fb3ba0dadb72ced2055b1392"
+version = "0.3.1"
+source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.3.1#297b56d388a8ef9b8b78eb7a08b1696031b0a3fe"
 dependencies = [
  "serde",
  "specta",
@@ -1909,8 +1909,8 @@ dependencies = [
 
 [[package]]
 name = "sgdb"
-version = "0.3.0"
-source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.3.0#52d8d34614f40be6fb3ba0dadb72ced2055b1392"
+version = "0.3.1"
+source = "git+https://github.com/GameplayTimeTracker/gtt-common?tag=v0.3.1#297b56d388a8ef9b8b78eb7a08b1696031b0a3fe"
 dependencies = [
  "reqwest",
  "serde",

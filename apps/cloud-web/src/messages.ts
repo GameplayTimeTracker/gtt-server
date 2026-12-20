@@ -103,6 +103,8 @@ export function describeError(error: ApiError): string {
       return 'This user is waiting to be deleted. Cancel the deletion first, then enable the user.'
     case 'users.deletion_not_pending':
       return 'This user is not waiting to be deleted. Reload the page.'
+    case 'users.purge_due':
+      return 'The time to cancel this deletion is over. The account is removed within the hour.'
     case 'presence.busy':
       return 'The live feed is busy. It tries again in a moment.'
     case 'presence.too_many':

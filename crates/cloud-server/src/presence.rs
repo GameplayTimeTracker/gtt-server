@@ -28,17 +28,28 @@
 //!   ([`BROADCAST_CAPACITY`]) and one listener task ([`PresenceHub::spawn_listener`]) on its own connection, outside
 //!   the pool. The listener decodes each payload into the channel. **Every replica, the writer included, publishes
 //!   only what its listener receives**: one path for one replica and for several.
-//! - When the listener loses its connection, it connects again with a backoff (1 s, doubling, at most 30 s), and after
-//!   each `LISTEN` sends a [`HubEvent::Resync`], because events may have been lost.
+//! - When the listener loses its connection, it connects again with a backoff (1 s, doubling, at most 30 s), because
+//!   events may have been lost: after each `LISTEN` it reads the feed **once** and publishes it as a
+//!   [`HubEvent::Snapshot`], which every stream sends. A notification that arrives between the `LISTEN` and that read
+//!   is published after the snapshot: a `start` that repeats an entry of the snapshot (clients replace entries by
+//!   ID), or an `end` of an entry that is not in it (clients ignore it). When the read fails, the listener drops its
+//!   connection and tries again with the backoff; the streams keep what they have until then.
 //!
 //! # The stream
 //!
 //! [`PresenceHub::open_stream`] makes the body of `GET /api/v1/presence/stream`: `retry:`, the snapshot that the
-//! handler read, then `start` and `end` events, a comment line every [`StreamSettings::keepalive`], a fresh snapshot
-//! after a lag or a resync, and the end after [`StreamSettings::lifetime`] or when the server shuts down
-//! ([`PresenceHub::shutdown`]). A spawned task produces the body into a small channel; the body holds the stream's
-//! [`StreamSlot`], so the slot is free when the body is dropped, and the task stops when the body is gone. The task
-//! holds a pool connection only while it reads a new snapshot.
+//! handler read, then `start` and `end` events, a comment line every [`StreamSettings::keepalive`], the listener's
+//! shared snapshot after a reconnect, a snapshot of its own after a lag, and the end after
+//! [`StreamSettings::lifetime`] or when the server shuts down ([`PresenceHub::shutdown`]).
+//!
+//! A spawned task (the producer) produces the body into a small channel. **The producer holds the stream's
+//! [`StreamSlot`]**, not the body: the slot is free when the producer ends (its lifetime, the shutdown, or the client
+//! gone), whatever the socket does, so a client that never reads its body cannot hold a slot past the lifetime. The
+//! producer's sender goes with it, so the body ends once the producer has finished. A dropped body ends the producer
+//! at its next step. The producer holds a pool connection only while it reads a new snapshot.
+//!
+//! The first `start` events of a stream may repeat entries of its snapshot: a write that committed before the stream
+//! subscribed can reach the listener after it. Clients replace an entry by its ID.
 //!
 //! [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 
@@ -48,7 +59,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicI32, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -123,8 +134,8 @@ pub enum Envelope {
 pub enum HubEvent {
     Start(Arc<LivePresence>),
     End(PresenceEnd),
-    /// Events may have been lost: every stream sends a new snapshot.
-    Resync,
+    /// Events may have been lost: every stream sends this snapshot, which the listener read once for all of them.
+    Snapshot(Arc<PresenceFeed>),
 }
 
 impl From<Envelope> for HubEvent {
@@ -216,8 +227,8 @@ pub async fn notify_hidden(
 /// - `401` when the user or the device is gone or revoked; `409 games.not_mapped` without a mapping to a live user
 ///   game of the user; `409 presence.too_many` for a new live session of a user with
 ///   [`PRESENCE_MAX_LIVE_PER_USER`] already.
-/// - The stored visibility is `private` when the desktop sent `private`, the user is private now, or the row is
-///   already `private` ([ADR 0073]).
+/// - The stored visibility is `private` when the desktop sent `private`, the user is private now, a private-mode
+///   period of the user overlaps `[started_at, now]`, or the row is already `private` ([ADR 0073]).
 /// - A `start` goes out for a new public row and for a public row whose `started_at` changed, if the feed shows it; an
 ///   `end` for a public row of an identified game that turns private. A heartbeat that changes nothing public sends
 ///   nothing.
@@ -281,19 +292,35 @@ pub async fn put_live(
             return Err(ApiError::PresenceTooMany);
         }
     }
-    // 6. The stored visibility: once private, private.
+    // 6. The stored visibility: once private, private; and private when a period of the user overlaps the session so
+    //    far, `[started_at, now]`. A period never starts in the future, so every period that ends after `started_at`
+    //    (or has no end) overlaps it. This keeps a session private whose row went away (the stale job, a remap) while
+    //    the user was private, and a heartbeat that moves `started_at` back into a period. Read under the user row's
+    //    `FOR SHARE`, so a change of the settings is either seen whole or waits.
+    let started_at = OffsetDateTime::from(update.started_at);
+    let in_a_period: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM private_mode_periods
+             WHERE user_id = $1 AND (ended_at IS NULL OR ended_at > $2))",
+    )
+    .bind(user_id)
+    .bind(started_at)
+    .fetch_one(&mut *conn)
+    .await?;
     let was_public = old
         .as_ref()
         .map(|(_, visibility, _)| visibility == Visibility::Public.as_str());
     let was_shown = old.as_ref().is_some_and(|&(_, _, shown)| shown);
-    let visibility =
-        if update.visibility == Visibility::Private || private_now || was_public == Some(false) {
-            Visibility::Private
-        } else {
-            Visibility::Public
-        };
+    let visibility = if update.visibility == Visibility::Private
+        || private_now
+        || in_a_period
+        || was_public == Some(false)
+    {
+        Visibility::Private
+    } else {
+        Visibility::Public
+    };
     // 7. The upsert. A row that a concurrent start inserted after step 4 takes the update, and keeps a `private`.
-    let started_at = OffsetDateTime::from(update.started_at);
     let (id, stored): (Uuid, String) = sqlx::query_as(
         "INSERT INTO live_sessions (id, device_id, user_game_id, user_id, started_at, last_heartbeat_at, visibility)
          VALUES ($1, $2, $3, $4, $5, now(), $6)
@@ -505,6 +532,8 @@ struct Inner {
     listener_pid: AtomicI32,
     settings: StreamSettings,
     slots: Mutex<SlotCounts>,
+    /// The snapshots that this hub has read ([`PresenceHub::read_feed`]). For tests.
+    snapshot_reads: AtomicU64,
 }
 
 #[derive(Default)]
@@ -530,6 +559,7 @@ impl PresenceHub {
             listener_pid: AtomicI32::new(0),
             settings,
             slots: Mutex::default(),
+            snapshot_reads: AtomicU64::new(0),
         }))
     }
 
@@ -568,13 +598,25 @@ impl PresenceHub {
         let _ = self.0.events.send(event);
     }
 
-    /// Starts the listener task on its own connection to the database of `pool`, outside the pool. Abort the handle
-    /// to stop it.
+    /// Starts the listener task on its own connection to the database of `pool`, outside the pool. It reads its
+    /// snapshots through `pool`. Abort the handle to stop it.
     pub fn spawn_listener(&self, pool: &PgPool) -> tokio::task::JoinHandle<()> {
         let options = (*pool.connect_options())
             .clone()
             .application_name("gtt-presence-listener");
-        tokio::spawn(listen(self.clone(), options))
+        tokio::spawn(listen(self.clone(), options, pool.clone()))
+    }
+
+    /// The whole feed ([`read_feed`]), counted in [`PresenceHub::snapshot_reads`]: the snapshot of a new stream, of
+    /// a stream that lagged, and the listener's shared one.
+    pub async fn read_feed(&self, pool: &PgPool) -> Result<PresenceFeed, sqlx::Error> {
+        self.0.snapshot_reads.fetch_add(1, Ordering::Relaxed);
+        read_feed(pool).await
+    }
+
+    /// How many snapshots this hub has read. For tests.
+    pub fn snapshot_reads(&self) -> u64 {
+        self.0.snapshot_reads.load(Ordering::Relaxed)
     }
 
     /// A stream slot for `user`: `429 rate_limited` (`Retry-After: 5`) when the user holds
@@ -612,7 +654,7 @@ impl PresenceHub {
     }
 
     /// The body of a stream: see the module docs. `events` must have subscribed before `snapshot` was read, so no event
-    /// falls between them. `pool` serves the snapshots after a lag or a resync.
+    /// falls between them. `pool` serves the snapshot after a lag. The producer task holds `slot` until it ends.
     pub fn open_stream(
         &self,
         pool: PgPool,
@@ -621,8 +663,8 @@ impl PresenceHub {
         slot: StreamSlot,
     ) -> Body {
         let (tx, rx) = mpsc::channel(STREAM_BUFFER);
-        tokio::spawn(produce(self.clone(), pool, events, snapshot, tx));
-        Body::new(StreamBody { rx, _slot: slot })
+        tokio::spawn(produce(self.clone(), pool, events, snapshot, tx, slot));
+        Body::new(StreamBody { rx })
     }
 }
 
@@ -653,15 +695,26 @@ impl Drop for StreamSlot {
 // The listener
 // ---------------------------------------------------------------------------------------------------------------------
 
-async fn listen(hub: PresenceHub, options: PgConnectOptions) {
+async fn listen(hub: PresenceHub, options: PgConnectOptions, pool: PgPool) {
     let mut backoff = LISTENER_BACKOFF_MIN;
     loop {
         match connect(&options).await {
             Ok((mut listener, pid)) => {
+                // Events may have been lost while nothing listened: one snapshot, read after the `LISTEN`, for every
+                // stream of the replica.
+                let snapshot = match hub.read_feed(&pool).await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        tracing::warn!(%error, "the presence listener cannot read a snapshot");
+                        drop(listener);
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(LISTENER_BACKOFF_MAX);
+                        continue;
+                    }
+                };
                 backoff = LISTENER_BACKOFF_MIN;
                 hub.0.listener_pid.store(pid, Ordering::Release);
-                // Events may have been lost while nothing listened.
-                hub.publish(HubEvent::Resync);
+                hub.publish(HubEvent::Snapshot(Arc::new(snapshot)));
                 hub.0.listening.send_replace(true);
                 tracing::debug!(pid, "the presence listener listens");
                 loop {
@@ -720,10 +773,9 @@ fn relay(hub: &PresenceHub, payload: &str) {
 // The stream
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The body of a stream: the frames of its producer, with the slot.
+/// The body of a stream: the frames of its producer. It ends when the producer has ended and every frame is taken.
 struct StreamBody {
     rx: mpsc::Receiver<Bytes>,
-    _slot: StreamSlot,
 }
 
 impl http_body::Body for StreamBody {
@@ -760,8 +812,10 @@ async fn shut_down(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|&down| down).await;
 }
 
-/// Where a producer sends its frames, and when it must stop.
+/// Where a producer sends its frames, and when it must stop. Holds the stream's slot.
 struct Out {
+    /// Before `tx`: fields drop in order, so the slot is free by the time the body sees its end.
+    _slot: StreamSlot,
     tx: mpsc::Sender<Bytes>,
     deadline: Instant,
     shutdown: watch::Receiver<bool>,
@@ -786,9 +840,11 @@ async fn produce(
     mut events: broadcast::Receiver<HubEvent>,
     snapshot: PresenceFeed,
     tx: mpsc::Sender<Bytes>,
+    slot: StreamSlot,
 ) {
     let settings = *hub.settings();
     let mut out = Out {
+        _slot: slot,
         tx,
         deadline: Instant::now() + settings.lifetime,
         shutdown: hub.0.shutdown.subscribe(),
@@ -816,8 +872,10 @@ async fn produce(
             event = events.recv() => match event {
                 Ok(HubEvent::Start(entry)) => event_frame(PRESENCE_EVENT_START, entry.as_ref()),
                 Ok(HubEvent::End(end)) => event_frame(PRESENCE_EVENT_END, &end),
-                Ok(HubEvent::Resync) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    match read_feed(&pool).await {
+                Ok(HubEvent::Snapshot(feed)) => event_frame(PRESENCE_EVENT_SNAPSHOT, feed.as_ref()),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Its own read: the events it missed are its alone.
+                    match hub.read_feed(&pool).await {
                         Ok(feed) => event_frame(PRESENCE_EVENT_SNAPSHOT, &feed),
                         Err(error) => {
                             // The browser reconnects and reads a snapshot then.
