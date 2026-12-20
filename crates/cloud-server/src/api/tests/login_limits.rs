@@ -172,6 +172,42 @@ db_test! {
 }
 
 db_test! {
+    /// The self-delete (ADR 0077) checks the password as a login attempt, as a password change does.
+    async fn a_self_delete_counts_as_a_login_attempt_for_the_limits(pool: PgPool) {
+        let server = Server::with_manual_clock(pool);
+        let alice = server.user("a@example.com", "alice", USER_ROLE_ID, false).await;
+        let cookie = server.login("a@example.com", PASSWORD).await;
+        let delete = |current: &str| {
+            server
+                .post("/api/v1/me/delete", json!({ "current_password": current }))
+                .session(&cookie)
+                .send()
+        };
+        for _ in 0..5 {
+            delete(WRONG).await.assert_error(StatusCode::UNAUTHORIZED, "auth.invalid_credentials");
+        }
+        // The (email, IP) backoff: refused before anything is hashed, even with the right password.
+        let work = server.state.hasher().work_done();
+        let reply = delete(PASSWORD).await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(retry_after(&reply), "1");
+        assert_eq!(server.state.hasher().work_done(), work, "nothing was hashed");
+        server.try_login("a@example.com", PASSWORD).await
+            .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        let active: bool = sqlx::query_scalar("SELECT is_active FROM users WHERE id = $1")
+            .bind(alice).fetch_one(server.pool()).await.unwrap();
+        assert!(active);
+
+        // After the wait the right password works.
+        server.clock().advance(Duration::from_secs(1));
+        let reply = delete(PASSWORD).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        server.try_login("a@example.com", PASSWORD).await
+            .assert_error(StatusCode::UNAUTHORIZED, "auth.invalid_credentials");
+    }
+}
+
+db_test! {
     async fn password_changes_from_one_ip_meet_the_per_ip_login_limit(pool: PgPool) {
         let server = Server::with_manual_clock(pool);
         server.user("a@example.com", "alice", USER_ROLE_ID, false).await;

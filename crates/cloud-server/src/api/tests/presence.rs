@@ -949,6 +949,46 @@ db_test! {
     }
 }
 
+db_test! {
+    /// A deletion (ADR 0077), by an admin or by the user, ends the live sessions with their `end` events and hides the
+    /// user from the feed.
+    async fn deleting_a_user_sends_end_events_and_hides_the_user(pool: PgPool) {
+        let replica = Replica::new(pool).await;
+        let (_, admin) = replica.admin().await;
+        let viewer = replica.player("viewer").await;
+        let alice = replica.player("alice").await;
+        let bob = replica.player("bob").await;
+        let (alice_game, _) = replica.presence_game(&alice.device.access, Some(10), "Hades").await;
+        let (bob_game, _) = replica.presence_game(&bob.device.access, Some(10), "Hades").await;
+        let (mut sse, _) = replica.stream(&viewer.cookie).await;
+        let started = minutes_ago(1);
+
+        // The admin's delete.
+        replica.go_live(&alice.device.access, alice_game, &started, "public").await;
+        let id: Uuid = sse.start().await["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(replica.feed(&viewer.cookie).await.len(), 1);
+        let reply = replica.delete(&format!("/api/v1/admin/users/{}", alice.id)).session(&admin).send().await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        sse.expect_end(id, alice.id).await;
+        assert!(replica.feed(&viewer.cookie).await.is_empty());
+        // The revoked device cannot come back live.
+        let reply = replica.put_presence(&alice.device.access, alice_game, &started, "public").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json);
+        assert!(replica.feed(&viewer.cookie).await.is_empty());
+
+        // The user's own delete.
+        replica.go_live(&bob.device.access, bob_game, &started, "public").await;
+        let id: Uuid = sse.start().await["id"].as_str().unwrap().parse().unwrap();
+        let reply = replica.post("/api/v1/me/delete", json!({ "current_password": PASSWORD })).session(&bob.cookie).send().await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        sse.expect_end(id, bob.id).await;
+        assert!(replica.feed(&viewer.cookie).await.is_empty());
+        assert_eq!(replica.count("SELECT count(*) FROM live_sessions").await, 0);
+        drop(sse);
+        replica.stop().await;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Two replicas (ADR 0053, ADR 0075)
 

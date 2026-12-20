@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::{Server, pairing::Tokens, privacy};
 use crate::{
+    deletion,
     games::{self, CatalogGame, Lookup},
     rollup::{self, RebuildError},
     testing::db_test,
@@ -534,6 +535,7 @@ db_test! {
         let mut rng = Lcg(2026);
         let (mut s1, mut s2, mut s3) = (Sent::default(), Sent::default(), Sent::default());
         let renamed = catalog_game(&pool, 404, "Delta").await;
+        let (_, admin) = server.admin().await;
 
         for round in 0..6 {
             // sessions:batch, on every device.
@@ -611,8 +613,53 @@ db_test! {
                 privacy::check_no_public_session_in_a_period(&pool, &format!("round {round}: privacy")).await;
             }
 
-            // HOOK (the purge, ADR 0077): purge a deleted user, which deletes their rollup rows, then
-            // check_consistency (and check that no row of the user is left).
+            // The purge of a deleted user (ADR 0077): a user with sessions on a shared catalog game is deleted and
+            // purged; no row of theirs is left, and every other row is unchanged.
+            let (gone, gone_cookie) = server
+                .logged_in(&format!("gone{round}@example.com"), &format!("gone{round}"))
+                .await;
+            let device = server.pair(&gone_cookie, None).await;
+            let (gone_a, gone_b) = (Uuid::now_v7(), Uuid::now_v7());
+            resolve(&server, &device.access, gone_a, "Beta", 101).await;
+            map(&server, &device.access, gone_b, unidentified("Mine")).await;
+            let mut sent = Sent::default();
+            let items = random_batch(&mut rng, &[gone_a, gone_b], &mut sent, 15);
+            batch(&server, &device.access, &items).await;
+            check_consistency(&pool, &format!("round {round}: a user to delete")).await;
+            let others: BTreeMap<_, _> = actual_rollup(&pool)
+                .await
+                .into_iter()
+                .filter(|(_, row)| row.0 != gone)
+                .collect();
+            assert!(actual_rollup(&pool).await.values().any(|row| row.0 == gone));
+            let reply = server.delete(&format!("/api/v1/admin/users/{gone}")).session(&admin).send().await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+            sqlx::query("UPDATE users SET deletion_requested_at = now() - interval '31 days' WHERE id = $1")
+                .bind(gone)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let purged = deletion::purge_due(
+                &pool,
+                server.state.blobs().as_ref(),
+                server.state.config().trash_retention_days,
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(purged.purged, 1);
+            check_consistency(&pool, &format!("round {round}: the purge")).await;
+            assert_eq!(actual_rollup(&pool).await, others, "round {round}: the purge changed other rows");
+            let left: i64 = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM game_sessions WHERE user_id = $1)
+                      + (SELECT count(*) FROM user_game_daily_totals WHERE user_id = $1)
+                      + (SELECT count(*) FROM user_games WHERE user_id = $1)",
+            )
+            .bind(gone)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(left, 0, "round {round}: rows of the purged user");
         }
 
         let rows = check_consistency(&pool, "the end").await;

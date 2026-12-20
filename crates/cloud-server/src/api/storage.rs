@@ -123,7 +123,7 @@ async fn rows(
                            count(*) FILTER (WHERE deleted_at IS NOT NULL) AS trashed,
                            sum(file_count) AS entries
                     FROM save_snapshots GROUP BY user_id) s ON s.user_id = u.id
-         WHERE ($1::uuid IS NULL OR u.id = $1)
+         WHERE u.deleted_at IS NULL AND ($1::uuid IS NULL OR u.id = $1)
          ORDER BY used DESC, u.username",
     )
     .bind(only)
@@ -185,12 +185,13 @@ pub async fn set_quota(
     }
 
     let mut tx = state.db().begin().await?;
-    let old: Option<i64> =
-        sqlx::query_scalar("SELECT storage_quota_bytes FROM users WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(ApiError::NotFound)?;
+    let old: Option<i64> = sqlx::query_scalar(
+        "SELECT storage_quota_bytes FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
     if old != body.quota_bytes {
         sqlx::query("UPDATE users SET storage_quota_bytes = $2, updated_at = now() WHERE id = $1")
             .bind(id)

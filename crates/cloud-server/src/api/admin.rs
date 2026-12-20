@@ -1,4 +1,5 @@
-//! The admin API under `/api/v1/admin` ([ADR 0037]): users, roles, invites and the registration mode.
+//! The admin API under `/api/v1/admin` ([ADR 0037]): users, roles, invites and the registration mode, and the
+//! deletion of users and its cancel ([ADR 0077]). A deleted user's tombstone is in no list and `404` on every route.
 //!
 //! Every route needs `users.manage` (the registration setting: `server.settings`); without it `403 auth.forbidden`,
 //! without a session `401 auth.unauthenticated`. Each change writes exactly one `audit_log` row in the transaction that
@@ -35,7 +36,7 @@ use crate::{
     auth::{
         RequirePermission, ServerSettings, UsersManage, password::check_policy, session, validate,
     },
-    devices,
+    deletion, devices,
     error::{ApiError, FieldError, FieldErrors},
     invites, presence,
     request_context::RequestContext,
@@ -81,7 +82,9 @@ pub async fn list_users(
     _admin: Admin,
 ) -> Result<Json<Vec<AdminUser>>, ApiError> {
     let mut conn = state.db().acquire().await?;
-    Ok(Json(users::list_for_admin(&mut conn).await?))
+    Ok(Json(
+        users::list_for_admin(&mut conn, state.config().trash_retention_days).await?,
+    ))
 }
 
 /// `POST /api/v1/admin/users {email, username, password, role}` → `201` with the user. The user must change the
@@ -144,7 +147,7 @@ pub async fn create_user(
         json!({ "email": email, "username": username, "role": body.role }),
     )
     .await?;
-    let user = users::load_for_admin(&mut tx, id, false)
+    let user = users::load_for_admin(&mut tx, id, false, state.config().trash_retention_days)
         .await?
         .ok_or_else(|| ApiError::internal(anyhow::anyhow!("the new user vanished")))?;
     tx.commit().await?;
@@ -154,8 +157,10 @@ pub async fn create_user(
 /// `PATCH /api/v1/admin/users/{id} {is_active?, display_name?}` → the user.
 ///
 /// Disabling revokes every session and device of the user and deletes the user's live sessions, with their `end`
-/// events, in the same transaction ([ADR 0077]); the auth extractor also refuses a disabled user at once. `409 users.cannot_disable_self`, `409 users.last_admin`. Audit `user.disable`, `user.enable`, or
-/// `user.update` when only the display name changes; one entry with every changed field.
+/// events, in the same transaction ([ADR 0077]); the auth extractor also refuses a disabled user at once.
+/// `409 users.cannot_disable_self`, `409 users.last_admin`; enabling a user whose deletion is pending is
+/// `409 users.deletion_pending` (cancel the deletion instead). A tombstone is `404`. Audit `user.disable`,
+/// `user.enable`, or `user.update` when only the display name changes; one entry with every changed field.
 pub async fn update_user(
     State(state): State<AppState>,
     context: RequestContext,
@@ -174,13 +179,17 @@ pub async fn update_user(
         .transpose()
         .map_err(|error| ApiError::field("display_name", error))?;
 
+    let trash_days = state.config().trash_retention_days;
     let mut tx = state.db().begin().await?;
     if disable {
         users::lock_admin_guard(&mut tx).await?;
     }
-    let before = users::load_for_admin(&mut tx, id, true)
+    let before = users::load_for_admin(&mut tx, id, true, trash_days)
         .await?
         .ok_or(ApiError::NotFound)?;
+    if body.is_active == Some(true) && before.deletion_requested_at.is_some() {
+        return Err(ApiError::DeletionPending);
+    }
 
     let mut details = Map::new();
     let disabling = disable && before.is_active;
@@ -234,11 +243,62 @@ pub async fn update_user(
         )
         .await?;
     }
-    let after = users::load_for_admin(&mut tx, id, false)
+    let after = users::load_for_admin(&mut tx, id, false, trash_days)
         .await?
         .ok_or(ApiError::NotFound)?;
     tx.commit().await?;
     Ok(Json(after))
+}
+
+/// `DELETE /api/v1/admin/users/{id}` → the user, with `deletion_requested_at` and `purge_after` ([ADR 0077]). The user
+/// is disabled at once and purged `GTT_TRASH_RETENTION_DAYS` later; see [`deletion::request`]. A user whose deletion is
+/// already pending is answered as it is, with no audit row. `409 users.cannot_disable_self` for the caller's own
+/// account, `409 users.last_admin`, `404` for an unknown user or a tombstone. Audit `user.delete_request`.
+pub async fn delete_user(
+    State(state): State<AppState>,
+    context: RequestContext,
+    admin: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<AdminUser>, ApiError> {
+    let id = parse_id(&id)?;
+    if id == admin.user.id {
+        return Err(ApiError::CannotDisableSelf);
+    }
+    let mut tx = state.db().begin().await?;
+    let user = deletion::request(
+        &mut tx,
+        id,
+        admin.user.id,
+        deletion::Via::Admin,
+        context.client_ip,
+        state.config().trash_retention_days,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(user))
+}
+
+/// `POST /api/v1/admin/users/{id}/cancel-deletion` → the user, active again ([ADR 0077]). The sessions and devices
+/// stay revoked. `409 users.deletion_not_pending` when no deletion is pending, `404` for an unknown user or a
+/// tombstone. Audit `user.delete_cancel`.
+pub async fn cancel_deletion(
+    State(state): State<AppState>,
+    context: RequestContext,
+    admin: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<AdminUser>, ApiError> {
+    let id = parse_id(&id)?;
+    let mut tx = state.db().begin().await?;
+    let user = deletion::cancel(
+        &mut tx,
+        id,
+        admin.user.id,
+        context.client_ip,
+        state.config().trash_retention_days,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(user))
 }
 
 /// `PUT /api/v1/admin/users/{id}/roles {roles}` → the user. The list replaces the user's roles. An unknown name:
@@ -264,8 +324,9 @@ pub async fn set_roles(
     else {
         return Err(ApiError::field("roles", FieldError::RoleUnknown));
     };
+    let trash_days = state.config().trash_retention_days;
     users::lock_admin_guard(&mut tx).await?;
-    let before = users::load_for_admin(&mut tx, id, true)
+    let before = users::load_for_admin(&mut tx, id, true, trash_days)
         .await?
         .ok_or(ApiError::NotFound)?;
     if before.roles == names {
@@ -290,7 +351,7 @@ pub async fn set_roles(
         json!({ "before": before.roles, "after": names }),
     )
     .await?;
-    let after = users::load_for_admin(&mut tx, id, false)
+    let after = users::load_for_admin(&mut tx, id, false, trash_days)
         .await?
         .ok_or(ApiError::NotFound)?;
     tx.commit().await?;
@@ -309,8 +370,9 @@ pub async fn reset_password(
     let id = parse_id(&id)?;
     check_policy(&body.temporary_password)
         .map_err(|error| ApiError::field("temporary_password", error))?;
-    // An unknown user costs no hash.
-    if users::load_for_admin(&mut *state.db().acquire().await?, id, false)
+    let trash_days = state.config().trash_retention_days;
+    // An unknown user (or a tombstone) costs no hash.
+    if users::load_for_admin(&mut *state.db().acquire().await?, id, false, trash_days)
         .await?
         .is_none()
     {
@@ -319,7 +381,10 @@ pub async fn reset_password(
     let password_hash = state.hasher().hash(&body.temporary_password).await?;
 
     let mut tx = state.db().begin().await?;
-    if users::load_for_admin(&mut tx, id, true).await?.is_none() {
+    if users::load_for_admin(&mut tx, id, true, trash_days)
+        .await?
+        .is_none()
+    {
         return Err(ApiError::NotFound);
     }
     users::set_password(&mut tx, id, &password_hash, true).await?;

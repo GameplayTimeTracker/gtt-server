@@ -103,6 +103,23 @@ pub struct AdminUser {
     #[serde(with = "time::serde::rfc3339")]
     #[specta(type = String)]
     pub created_at: OffsetDateTime,
+    /// Set while a deletion is pending ([ADR 0077]): the user is disabled until an admin cancels it or the purge runs.
+    ///
+    /// [ADR 0077]: ../../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub deletion_requested_at: Option<OffsetDateTime>,
+    /// When the purge is due: `deletion_requested_at` plus `GTT_TRASH_RETENTION_DAYS`, as the setting is now. The purge
+    /// runs hourly, so it happens within about an hour after this time.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub purge_after: Option<OffsetDateTime>,
+}
+
+/// `POST /api/v1/me/delete`: the caller's own account. The password is checked as a login attempt.
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct DeleteMeRequest {
+    pub current_password: String,
 }
 
 /// `POST /api/v1/admin/users`. The user must change the password at the first login.

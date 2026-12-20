@@ -21,6 +21,17 @@ export type AdminUser = {
 	is_active: boolean,
 	must_change_password: boolean,
 	created_at: string,
+	/**
+	 *  Set while a deletion is pending ([ADR 0077]): the user is disabled until an admin cancels it or the purge runs.
+	 * 
+	 *  [ADR 0077]: ../../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+	 */
+	deletion_requested_at: string | null,
+	/**
+	 *  When the purge is due: `deletion_requested_at` plus `GTT_TRASH_RETENTION_DAYS`, as the setting is now. The purge
+	 *  runs hourly, so it happens within about an hour after this time.
+	 */
+	purge_after: string | null,
 };
 
 /**  One game of [`AdminUserGames`]. Sizes are bytes, below 2^53, so a TypeScript `number`. */
@@ -146,6 +157,11 @@ export type DailyStatsQuery = {
 	tz: string,
 };
 
+/**  `POST /api/v1/me/delete`: the caller's own account. The password is checked as a login attempt. */
+export type DeleteMeRequest = {
+	current_password: string,
+};
+
 /**
  *  A paired desktop: `GET /api/v1/devices` (revoked ones too), `GET /api/v1/devices/me` and the answer of
  *  `PATCH /api/v1/devices/{id}`.
@@ -185,7 +201,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "users.deletion_pending" | "users.deletion_not_pending" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 

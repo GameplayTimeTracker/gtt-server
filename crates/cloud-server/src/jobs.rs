@@ -24,6 +24,7 @@
 //! | `PREFIX + 4` | [`RETENTION`]                             |
 //! | `PREFIX + 5` | [`ORPHAN_SWEEP`]                          |
 //! | `PREFIX + 6` | [`PRESENCE_STALE`]                        |
+//! | `PREFIX + 7` | [`USER_PURGE`]                            |
 //!
 //! [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
@@ -97,6 +98,17 @@ pub const PRESENCE_STALE: Job = Job {
     lock_key: LOCK_KEY_PREFIX + 6,
     interval: MINUTE,
     first_delay: Duration::ZERO,
+};
+
+/// The purge of deleted users ([`crate::deletion::purge_due`], [ADR 0077]): every hour, the first about 10 minutes
+/// after the start.
+///
+/// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+pub const USER_PURGE: Job = Job {
+    name: "user purge",
+    lock_key: LOCK_KEY_PREFIX + 7,
+    interval: HOUR,
+    first_delay: MINUTE.saturating_mul(10),
 };
 
 /// Runs `work` once under the job's advisory lock. `Ok(None)` when another holder had the lock and `work` did not
@@ -186,6 +198,7 @@ mod tests {
             RETENTION,
             ORPHAN_SWEEP,
             PRESENCE_STALE,
+            USER_PURGE,
         ];
         for (number, job) in (1..).zip(jobs) {
             assert_eq!(job.lock_key, LOCK_KEY_PREFIX + number, "{}", job.name);

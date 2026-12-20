@@ -71,6 +71,10 @@ pub enum ErrorCode {
     LastAdmin,
     #[serde(rename = "users.cannot_disable_self")]
     CannotDisableSelf,
+    #[serde(rename = "users.deletion_pending")]
+    DeletionPending,
+    #[serde(rename = "users.deletion_not_pending")]
+    DeletionNotPending,
     #[serde(rename = "oauth.invalid_grant")]
     InvalidGrant,
     #[serde(rename = "oauth.invalid_client")]
@@ -163,6 +167,8 @@ impl ErrorCode {
             Self::UsernameTaken => codes::USERS_USERNAME_TAKEN,
             Self::LastAdmin => codes::USERS_LAST_ADMIN,
             Self::CannotDisableSelf => codes::USERS_CANNOT_DISABLE_SELF,
+            Self::DeletionPending => codes::USERS_DELETION_PENDING,
+            Self::DeletionNotPending => codes::USERS_DELETION_NOT_PENDING,
             Self::InvalidGrant => codes::OAUTH_INVALID_GRANT,
             Self::InvalidClient => codes::OAUTH_INVALID_CLIENT,
             Self::UnsupportedGrantType => codes::OAUTH_UNSUPPORTED_GRANT_TYPE,
@@ -314,6 +320,14 @@ pub enum ApiError {
     LastAdmin,
     #[error("you cannot disable your own account")]
     CannotDisableSelf,
+    /// An enable of a user whose deletion is pending: cancel the deletion instead ([ADR 0077]).
+    ///
+    /// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+    #[error("the user's deletion is pending")]
+    DeletionPending,
+    /// A cancel of a deletion that is not pending.
+    #[error("the user's deletion is not pending")]
+    DeletionNotPending,
     /// `/oauth/token`: a code that is unknown, used, expired or fails PKCE. `400 oauth.invalid_grant`.
     #[error("the authorization code is not valid")]
     InvalidCode,
@@ -496,6 +510,8 @@ impl ApiError {
             | Self::UsernameTaken
             | Self::LastAdmin
             | Self::CannotDisableSelf
+            | Self::DeletionPending
+            | Self::DeletionNotPending
             | Self::DeviceRevoked
             | Self::UploadsOffsetMismatch { .. }
             | Self::UploadsNotOpen { .. }
@@ -531,6 +547,8 @@ impl ApiError {
             Self::UsernameTaken => ErrorCode::UsernameTaken,
             Self::LastAdmin => ErrorCode::LastAdmin,
             Self::CannotDisableSelf => ErrorCode::CannotDisableSelf,
+            Self::DeletionPending => ErrorCode::DeletionPending,
+            Self::DeletionNotPending => ErrorCode::DeletionNotPending,
             Self::InvalidCode | Self::InvalidRefreshToken => ErrorCode::InvalidGrant,
             Self::InvalidClient => ErrorCode::InvalidClient,
             Self::UnsupportedGrantType => ErrorCode::UnsupportedGrantType,
@@ -721,6 +739,8 @@ mod tests {
             ErrorCode::UsernameTaken,
             ErrorCode::LastAdmin,
             ErrorCode::CannotDisableSelf,
+            ErrorCode::DeletionPending,
+            ErrorCode::DeletionNotPending,
             ErrorCode::InvalidGrant,
             ErrorCode::InvalidClient,
             ErrorCode::UnsupportedGrantType,

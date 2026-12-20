@@ -26,6 +26,7 @@ mod snapshots;
 mod storage;
 mod trash;
 mod uploads;
+mod user_deletion;
 
 use std::{net::SocketAddr, sync::Arc};
 

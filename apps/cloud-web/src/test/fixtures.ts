@@ -53,6 +53,8 @@ export const adminUser = (over: Partial<AdminUser> = {}): AdminUser => ({
   is_active: true,
   must_change_password: false,
   created_at: '2026-12-02T10:00:00Z',
+  deletion_requested_at: null,
+  purge_after: null,
   ...over,
 })
 

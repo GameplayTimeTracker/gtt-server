@@ -30,10 +30,10 @@ use protocol::{
 use crate::{
     api::types::{
         AdminStorage, AdminUser, AdminUserGame, AdminUserGames, ChangePasswordRequest,
-        CreateInviteRequest, CreateUserRequest, CreatedInvite, InviteInfo, InviteStatus,
-        LoginRequest, PasswordResetRequest, RegisterRequest, RegistrationSettings, RoleInfo,
-        SaveUnlock, SaveUnlockRequest, SessionInfo, SetQuotaRequest, SetRolesRequest, SetupRequest,
-        UpdateMeRequest, UpdateUserRequest, User, UserRef, UserStorage,
+        CreateInviteRequest, CreateUserRequest, CreatedInvite, DeleteMeRequest, InviteInfo,
+        InviteStatus, LoginRequest, PasswordResetRequest, RegisterRequest, RegistrationSettings,
+        RoleInfo, SaveUnlock, SaveUnlockRequest, SessionInfo, SetQuotaRequest, SetRolesRequest,
+        SetupRequest, UpdateMeRequest, UpdateUserRequest, User, UserRef, UserStorage,
     },
     error::{ErrorBody, ErrorCode, FieldError},
 };
@@ -55,6 +55,7 @@ fn types() -> Types {
         .register::<LoginRequest>()
         .register::<UpdateMeRequest>()
         .register::<ChangePasswordRequest>()
+        .register::<DeleteMeRequest>()
         .register::<RegisterRequest>()
         .register::<ServerInfo>()
         .register::<RegistrationMode>()

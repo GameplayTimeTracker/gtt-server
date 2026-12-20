@@ -10,11 +10,14 @@
 //! | `GET /api/v1/me`                               | session, password change allowed | [`me::get`]                 |
 //! | `PATCH /api/v1/me`                             | session                          | [`me::update`]              |
 //! | `POST /api/v1/me/password`                     | session, password change allowed | [`me::change_password`]     |
+//! | `POST /api/v1/me/delete`                       | session                          | [`me::delete`]              |
 //! | `GET /api/v1/me/sessions`                      | session                          | [`me::sessions`]            |
 //! | `DELETE /api/v1/me/sessions/{id}`              | session                          | [`me::revoke_session`]      |
 //! | `GET /api/v1/admin/users`                      | `users.manage`                   | [`admin::list_users`]       |
 //! | `POST /api/v1/admin/users`                     | `users.manage`                   | [`admin::create_user`]      |
 //! | `PATCH /api/v1/admin/users/{id}`               | `users.manage`                   | [`admin::update_user`]      |
+//! | `DELETE /api/v1/admin/users/{id}`              | `users.manage`                   | [`admin::delete_user`]      |
+//! | `POST /api/v1/admin/users/{id}/cancel-deletion`| `users.manage`                   | [`admin::cancel_deletion`]  |
 //! | `PUT /api/v1/admin/users/{id}/roles`           | `users.manage`                   | [`admin::set_roles`]        |
 //! | `POST /api/v1/admin/users/{id}/password-reset` | `users.manage`                   | [`admin::reset_password`]   |
 //! | `GET /api/v1/me/storage`                       | session or bearer                | [`storage::me`]             |
@@ -140,6 +143,7 @@ fn session_routes(state: AppState) -> Router<AppState> {
         // `GET` takes a bearer token too, but `GET` is never checked; `PATCH` takes only the cookie.
         .route("/api/v1/me", get(me::get).patch(me::update))
         .route("/api/v1/me/password", post(me::change_password))
+        .route("/api/v1/me/delete", post(me::delete))
         .route("/api/v1/me/sessions", get(me::sessions))
         .route("/api/v1/me/sessions/{id}", delete(me::revoke_session))
         .route(
@@ -148,7 +152,11 @@ fn session_routes(state: AppState) -> Router<AppState> {
         )
         .route(
             "/api/v1/admin/users/{id}",
-            axum::routing::patch(admin::update_user),
+            patch(admin::update_user).delete(admin::delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/cancel-deletion",
+            post(admin::cancel_deletion),
         )
         .route("/api/v1/admin/users/{id}/roles", put(admin::set_roles))
         .route(

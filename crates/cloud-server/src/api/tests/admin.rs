@@ -21,6 +21,12 @@ fn admin_routes(id: Uuid) -> Vec<(Method, String, Option<Value>)> {
             format!("/api/v1/admin/users/{id}"),
             Some(json!({ "is_active": false })),
         ),
+        (Method::DELETE, format!("/api/v1/admin/users/{id}"), None),
+        (
+            Method::POST,
+            format!("/api/v1/admin/users/{id}/cancel-deletion"),
+            None,
+        ),
         (
             Method::PUT,
             format!("/api/v1/admin/users/{id}/roles"),
@@ -408,6 +414,14 @@ async fn race_two_admins(
     loser.assert_error(StatusCode::CONFLICT, "users.last_admin");
     assert_eq!(server.active_admins().await, 1);
     assert_eq!(server.audit().await.len(), 1);
+}
+
+db_test! {
+    /// The deletion of a user (ADR 0077) takes the same locks as a disable.
+    async fn two_admins_deleting_each_other_at_once_leave_one_admin(pool: PgPool) {
+        let server = Server::new(pool);
+        race_two_admins(&server, json!({}), json!({}), "", Method::DELETE).await;
+    }
 }
 
 db_test! {

@@ -121,9 +121,15 @@ pub(crate) fn user_from_row(row: &PgRow) -> Result<User, sqlx::Error> {
     })
 }
 
-/// The user with its roles and permissions, active or not.
+/// The user with its roles and permissions, active or not. A tombstone ([ADR 0077]) is `None`.
+///
+/// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
 pub async fn load(conn: &mut PgConnection, id: Uuid) -> Result<Option<User>, sqlx::Error> {
-    const SQL: &str = concat!("SELECT ", user_columns!(), " FROM users u WHERE u.id = $1");
+    const SQL: &str = concat!(
+        "SELECT ",
+        user_columns!(),
+        " FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL"
+    );
     let row = sqlx::query(SQL).bind(id).fetch_optional(&mut *conn).await?;
     row.as_ref().map(user_from_row).transpose()
 }
@@ -136,23 +142,25 @@ pub struct LoginCandidate {
     pub is_active: bool,
 }
 
-/// The account with this (normalized) email, active or not.
+/// The account with this (normalized) email, active or not. A tombstone has no email, so it never matches.
 pub async fn find_for_login(
     pool: &PgPool,
     email: &str,
 ) -> Result<Option<LoginCandidate>, sqlx::Error> {
-    sqlx::query_as("SELECT id, password_hash, is_active FROM users WHERE email = $1")
-        .bind(email)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_as(
+        "SELECT id, password_hash, is_active FROM users WHERE email = $1 AND deleted_at IS NULL",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
 }
 
-/// The stored password hash.
+/// The stored password hash. `None` for an unknown user or a tombstone.
 pub async fn password_hash(
     conn: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+    sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await
@@ -236,7 +244,7 @@ pub async fn other_active_admins(
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT count(*) FROM users u JOIN user_roles ur ON ur.user_id = u.id
-         WHERE ur.role_id = $1 AND u.is_active AND u.id <> $2",
+         WHERE ur.role_id = $1 AND u.is_active AND u.deleted_at IS NULL AND u.id <> $2",
     )
     .bind(ADMIN_ROLE_ID)
     .bind(except)
@@ -244,17 +252,30 @@ pub async fn other_active_admins(
     .await
 }
 
-/// The columns of [`AdminUser`], for a query on `users u`.
+/// The columns of [`AdminUser`], for a query on `users u`. Every query with them also has `u.deleted_at IS NULL`: a
+/// tombstone is in no list and is not found ([ADR 0077]).
+///
+/// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
 macro_rules! admin_user_columns {
     () => {
         "u.id, u.email, u.username, u.display_name, u.is_active, u.must_change_password, u.created_at,
+         u.deletion_requested_at,
          ARRAY(SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                WHERE ur.user_id = u.id ORDER BY r.name)::text[] AS roles"
     };
 }
 
-fn admin_user_from_row(row: &PgRow) -> Result<AdminUser, sqlx::Error> {
+/// When the purge of a deletion requested at `requested_at` is due: `GTT_TRASH_RETENTION_DAYS` later, as the setting is
+/// now ([ADR 0077]).
+///
+/// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+pub fn purge_after(requested_at: OffsetDateTime, trash_days: u32) -> OffsetDateTime {
+    requested_at + time::Duration::days(i64::from(trash_days))
+}
+
+fn admin_user_from_row(row: &PgRow, trash_days: u32) -> Result<AdminUser, sqlx::Error> {
     use sqlx::Row;
+    let deletion_requested_at: Option<OffsetDateTime> = row.try_get("deletion_requested_at")?;
     Ok(AdminUser {
         id: row.try_get("id")?,
         email: row.try_get("email")?,
@@ -264,43 +285,54 @@ fn admin_user_from_row(row: &PgRow) -> Result<AdminUser, sqlx::Error> {
         is_active: row.try_get("is_active")?,
         must_change_password: row.try_get("must_change_password")?,
         created_at: row.try_get("created_at")?,
+        deletion_requested_at,
+        purge_after: deletion_requested_at.map(|at| purge_after(at, trash_days)),
     })
 }
 
-/// Every user, oldest first.
-pub async fn list_for_admin(conn: &mut PgConnection) -> Result<Vec<AdminUser>, sqlx::Error> {
+/// Every user but the tombstones, oldest first. `trash_days` is `GTT_TRASH_RETENTION_DAYS`, for `purge_after`.
+pub async fn list_for_admin(
+    conn: &mut PgConnection,
+    trash_days: u32,
+) -> Result<Vec<AdminUser>, sqlx::Error> {
     const SQL: &str = concat!(
         "SELECT ",
         admin_user_columns!(),
-        " FROM users u ORDER BY u.created_at, u.id"
+        " FROM users u WHERE u.deleted_at IS NULL ORDER BY u.created_at, u.id"
     );
     let rows = sqlx::query(SQL).fetch_all(&mut *conn).await?;
-    rows.iter().map(admin_user_from_row).collect()
+    rows.iter()
+        .map(|row| admin_user_from_row(row, trash_days))
+        .collect()
 }
 
-/// One user as the admin pages show it. `lock` takes the row lock until the transaction ends: `FOR NO KEY UPDATE`,
-/// which does not block the foreign key checks of other transactions (an audit entry whose actor is this user), so two
-/// admins who change each other cannot deadlock.
+/// One user as the admin pages show it; a tombstone is `None`. `lock` takes the row lock until the transaction ends:
+/// `FOR NO KEY UPDATE`, which does not block the foreign key checks of other transactions (an audit entry whose actor
+/// is this user), so two admins who change each other cannot deadlock. `trash_days` is `GTT_TRASH_RETENTION_DAYS`, for
+/// `purge_after`.
 pub async fn load_for_admin(
     conn: &mut PgConnection,
     id: Uuid,
     lock: bool,
+    trash_days: u32,
 ) -> Result<Option<AdminUser>, sqlx::Error> {
     const SQL: &str = concat!(
         "SELECT ",
         admin_user_columns!(),
-        " FROM users u WHERE u.id = $1"
+        " FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL"
     );
     const SQL_LOCKED: &str = concat!(
         "SELECT ",
         admin_user_columns!(),
-        " FROM users u WHERE u.id = $1 FOR NO KEY UPDATE OF u"
+        " FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL FOR NO KEY UPDATE OF u"
     );
     let row = sqlx::query(if lock { SQL_LOCKED } else { SQL })
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
-    row.as_ref().map(admin_user_from_row).transpose()
+    row.as_ref()
+        .map(|row| admin_user_from_row(row, trash_days))
+        .transpose()
 }
 
 pub async fn set_active(

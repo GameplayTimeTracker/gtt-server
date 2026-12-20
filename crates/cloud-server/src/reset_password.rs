@@ -148,19 +148,25 @@ pub struct Reset {
     pub revoked_devices: u64,
 }
 
-/// Finds the user by email (with `@`) or username, as login and registration normalize them.
+/// Finds the user by email (with `@`) or username, as login and registration normalize them. A tombstone has neither,
+/// so it is never found ([ADR 0077]).
+///
+/// [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
 pub(crate) async fn find_user(
     conn: &mut PgConnection,
     who: &str,
 ) -> Result<Option<(Uuid, String, bool)>, sqlx::Error> {
     if who.contains('@') {
-        sqlx::query_as("SELECT id, username, is_active FROM users WHERE email = $1")
-            .bind(validate::normalize_email(who))
-            .fetch_optional(&mut *conn)
-            .await
+        sqlx::query_as(
+            "SELECT id, username, is_active FROM users WHERE email = $1 AND deleted_at IS NULL",
+        )
+        .bind(validate::normalize_email(who))
+        .fetch_optional(&mut *conn)
+        .await
     } else {
         sqlx::query_as(
-            "SELECT id, username, is_active FROM users WHERE lower(normalize(username, NFKC)) = $1",
+            "SELECT id, username, is_active FROM users
+             WHERE lower(normalize(username, NFKC)) = $1 AND deleted_at IS NULL",
         )
         .bind(validate::username_key(who.trim()))
         .fetch_optional(&mut *conn)
@@ -185,12 +191,13 @@ pub async fn reset(pool: &PgPool, hasher: &Hasher, who: &str) -> Result<Reset, R
 
     let mut tx = pool.begin().await?;
     // Read again under a row lock: the user may have changed since the lookup.
-    let disabled: bool =
-        sqlx::query_scalar("SELECT NOT is_active FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(ResetError::UnknownUser)?;
+    let disabled: bool = sqlx::query_scalar(
+        "SELECT NOT is_active FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ResetError::UnknownUser)?;
     users::set_password(&mut tx, user_id, &hash, true).await?;
     let revoked_sessions = session::revoke_all(&mut tx, user_id).await?;
     let revoked_devices = devices::revoke_all(&mut tx, user_id).await?;

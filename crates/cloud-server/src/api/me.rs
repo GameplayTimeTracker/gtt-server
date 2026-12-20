@@ -12,7 +12,7 @@ use crate::{
     AppState,
     api::{
         ApiJson,
-        types::{ChangePasswordRequest, SessionInfo, UpdateMeRequest, User},
+        types::{ChangePasswordRequest, DeleteMeRequest, SessionInfo, UpdateMeRequest, User},
     },
     auth::{
         AuthAnyAllowingPasswordChange, AuthUser, AuthUserAllowingPasswordChange,
@@ -20,7 +20,7 @@ use crate::{
         password::{PASSWORD_MAX_BYTES, check_policy},
         session, validate,
     },
-    devices,
+    deletion, devices,
     error::{ApiError, FieldError, FieldErrors},
     request_context::RequestContext,
     users,
@@ -111,6 +111,55 @@ pub async fn change_password(
     devices::revoke_all(&mut tx, user.user.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/me/delete {current_password}` → `204`, with the cookie cleared ([ADR 0077]).
+///
+/// The caller's own deletion: disabled at once, every session and device revoked, and the purge
+/// `GTT_TRASH_RETENTION_DAYS` later, unless an admin cancels it ([`deletion::request`]). The password check is a login
+/// attempt, as for a password change: the login limits run before the hash is verified, and a wrong password is
+/// `401 auth.invalid_credentials` and counts as a failed login. The last active admin gets `409 users.last_admin`.
+/// Audit `user.delete_request` with `via: "self"`.
+///
+/// [ADR 0077]: ../../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+pub async fn delete(
+    State(state): State<AppState>,
+    context: RequestContext,
+    AuthUser(user): AuthUser,
+    ApiJson(body): ApiJson<DeleteMeRequest>,
+) -> Result<Response, ApiError> {
+    if body.current_password.is_empty() {
+        return Err(ApiError::field("current_password", FieldError::Required));
+    }
+    let email = &user.user.email;
+    limits::before_login(&state, &context, email).await?;
+    let result = verify_current(&state, user.user.id, &body.current_password).await;
+    let outcome = match &result {
+        Ok(true) => LoginOutcome::Succeeded,
+        Ok(false) => LoginOutcome::Failed,
+        Err(_) => LoginOutcome::NotChecked,
+    };
+    limits::after_login(&state, &context, email, outcome);
+    if !result? {
+        return Err(ApiError::InvalidCredentials);
+    }
+
+    let mut tx = state.db().begin().await?;
+    deletion::request(
+        &mut tx,
+        user.user.id,
+        user.user.id,
+        deletion::Via::SelfService,
+        context.client_ip,
+        state.config().trash_retention_days,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, session::clear_cookie(user.tls))],
+    )
+        .into_response())
 }
 
 /// `true` when `password` is the user's password. Never hashes more than the policy allows.

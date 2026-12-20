@@ -12,6 +12,7 @@ mod bindings;
 pub mod bootstrap;
 pub mod config;
 pub mod db;
+pub mod deletion;
 pub mod devices;
 pub mod downloads;
 pub mod error;
@@ -146,8 +147,8 @@ impl AppState {
     /// job lock, [`gc`], [`retention`]), old SGDB cache rows daily
     /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
     /// ([`games::spawn_verifier`]). Also the presence listener ([`presence::PresenceHub::spawn_listener`]) and the
-    /// stale live sessions every minute ([`presence::spawn_stale`], under its job lock). `main` aborts them at
-    /// shutdown.
+    /// stale live sessions every minute ([`presence::spawn_stale`], under its job lock), and the purge of deleted users
+    /// hourly ([`deletion::spawn_purge`], under its job lock). `main` aborts them at shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
         let mut tasks = vec![
             self.presence.spawn_listener(&self.db),
@@ -164,6 +165,11 @@ impl AppState {
             retention::spawn_daily(self.db.clone()),
             gc::spawn_orphan_sweep(self.db.clone(), self.blobs.clone()),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
+            deletion::spawn_purge(
+                self.db.clone(),
+                self.blobs.clone(),
+                self.config.trash_retention_days,
+            ),
         ];
         if let Some(proxy) = &self.sgdb {
             tasks.push(games::spawn_verifier(self.db.clone(), proxy.clone()));

@@ -113,11 +113,13 @@ pub async fn user_games(
 ) -> Result<Json<AdminUserGames>, ApiError> {
     let user_id = parse_id(&id)?;
     let mut conn = state.db().acquire().await?;
-    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    // A tombstone is `404` (ADR 0077); it has no username.
+    let username: String =
+        sqlx::query_scalar("SELECT username FROM users WHERE id = $1 AND deleted_at IS NULL")
+            .bind(user_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(ApiError::NotFound)?;
     let rows = sqlx::query(
         "SELECT ug.id, ug.display_name,
                 coalesce(s.live, 0)::bigint AS live,
@@ -179,7 +181,7 @@ pub async fn unlock(
     let (user_id, username, display_name): (Uuid, String, String) = sqlx::query_as(
         "SELECT u.id, u.username, ug.display_name
          FROM user_games ug JOIN users u ON u.id = ug.user_id
-         WHERE ug.id = $1 AND ug.deleted_at IS NULL",
+         WHERE ug.id = $1 AND ug.deleted_at IS NULL AND u.deleted_at IS NULL",
     )
     .bind(user_game_id)
     .fetch_optional(&mut *tx)
