@@ -80,6 +80,33 @@ half of M8; S3 is the second ([ADR 0070](docs/decisions/0070-s2-splits-into-soci
 - A test of the presence relay with two replicas
   ([ADR 0053](docs/decisions/0053-several-replicas-with-limits-per-replica.md)).
 
+**Done.** The migration `0004`, the rollup `user_game_daily_totals` and `cloud-server rebuild-totals`, which also serves
+the user's own totals ([ADR 0074](docs/decisions/0074-migration-0004-and-the-rollup.md),
+[ADR 0055](docs/decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)). Privacy
+settings, the private session and the private-mode periods, with the effective visibility of every synced session
+([ADR 0073](docs/decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md)). Presence: the
+desktop's `PUT` and `DELETE`, the "now playing" feed over SSE, the relay between replicas with `LISTEN` and `NOTIFY`,
+and the stale job ([ADR 0075](docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md)). Public
+profiles, the shared stats of a verified game and the weekly and all-time rankings, which read only the public seconds
+of the rollup ([ADR 0076](docs/decisions/0076-public-profiles-shared-game-stats-and-rankings.md)). Disabled users hidden
+from everything public, and account deletion by an admin or the user, with the purge into a tombstone after
+`GTT_TRASH_RETENTION_DAYS` ([ADR 0077](docs/decisions/0077-disabling-and-deleting-users-as-built.md)). `social` in
+`server-info`, and the routes on the wire types of C2
+([ADR 0072](docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md)). The privacy, now playing,
+profile, rankings and delete-account pages of the web UI, with one presence stream per browser
+([ADR 0078](docs/decisions/0078-the-s2-web-ui.md)). The owner decisions are in
+[ADR 0071](docs/decisions/0071-s2-owner-decisions-deleted-user-game-saves-unverified-games-and-the-rolling-week.md).
+A security review of the whole milestone found no way to read another user's private data, and closed its gaps
+([ADR 0079](docs/decisions/0079-s2-security-review-and-implementation-details.md)): a live session stays private after
+its row goes stale, a stream slot lives in the task that writes the stream (the S1 download slots too), users who are
+private at the upgrade get a period, a deletion cannot be cancelled once the purge is due, and presence writes are
+limited per device. The same ADR records the lock order and the other implementation details. Not tested: several real
+replicas as separate processes behind a real proxy (the relay test runs two server states in one process on one
+database), SSE through a real reverse proxy (buffering, timeouts, HTTP/2), browsers other than the one the tests use
+(jsdom only; the Web Locks and `localStorage` lease paths are unit-tested with mocks), presence from a real desktop
+(D2), very large histories in the rollup and `rebuild-totals` on a large database, the purge of a user with very many
+files, and the ranking cache under many verified games.
+
 ## S3: Profile pictures, SGDB images and admin tools
 
 **Needs:** S2 and C3 (the wire types of profile pictures, the SGDB asset routes, the catalog merge and the audit log).
