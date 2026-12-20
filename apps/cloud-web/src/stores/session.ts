@@ -4,6 +4,7 @@ import { reactive, readonly } from 'vue'
 import type { User } from '../api/bindings'
 import { getMe } from '../api/endpoints'
 import { isApiError } from '../api/client'
+import { endPresenceSession } from '../presence/stream'
 
 interface State {
   user: User | null
@@ -48,6 +49,8 @@ export function setUser(user: User): void {
 
 /** The session is over: after a logout, a revoked session or a 401. */
 export function clearSession(): void {
+  // The presence stream belongs to the old session: close it in every tab and drop the list.
+  endPresenceSession()
   state.user = null
   state.loaded = true
 }

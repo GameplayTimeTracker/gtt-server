@@ -353,3 +353,103 @@ describe('followers', () => {
     expect(FakeChannel.all.every((c) => c.closed)).toBe(true)
   })
 })
+
+describe('data that is not trusted', () => {
+  const bad = [
+    null,
+    'x',
+    {},
+    { ...A, id: 5 },
+    { ...A, started_at: 1 },
+    { ...A, user: null },
+    { ...A, user: { ...A.user, username: 7 } },
+    { ...A, user: { ...A.user, display_name: 3 } },
+    { ...A, game: { ...A.game, verified: 'yes' } },
+    { ...A, game: { ...A.game, name: null } },
+    { ...A, game: undefined },
+  ]
+
+  it('drops invalid entries of a snapshot and a start, and never throws', () => {
+    expect(applyEvent([], 'snapshot', { entries: [...bad, A] })).toEqual([A])
+    expect(applyEvent([], 'snapshot', { entries: 'x' })).toEqual([])
+    for (const entry of bad) expect(applyEvent([A], 'start', entry)).toEqual([A])
+  })
+
+  it('ignores an end of the wrong shape', () => {
+    expect(applyEvent([A], 'end', { id: 'a1' })).toHaveLength(1)
+    expect(applyEvent([A], 'end', { id: 'a1', user_id: 4 })).toHaveLength(1)
+    expect(applyEvent([A], 'end', 'a1')).toHaveLength(1)
+  })
+
+  it('keeps a user with no display_name field', () => {
+    const { display_name: _omit, ...user } = A.user
+    expect(applyEvent([], 'start', { ...A, user })).toHaveLength(1)
+  })
+
+  it('drops malformed messages of the channel', () => {
+    const locks = fakeLocks()
+    tab('a', { locks }).subscribe(() => {})
+    const follower = tab('b', { locks })
+    follower.subscribe(() => {})
+    const foreign = new FakeChannel('gtt-presence')
+    // oxlint-disable unicorn/require-post-message-target-origin
+    foreign.postMessage({ type: 'snapshot', entries: [...bad, B] })
+    expect(follower.state.entries.map((e) => e.id)).toEqual(['b1'])
+    foreign.postMessage({ type: 'snapshot', entries: 'x' })
+    foreign.postMessage({ type: 'snapshot' })
+    foreign.postMessage(null)
+    foreign.postMessage('snapshot')
+    // oxlint-enable unicorn/require-post-message-target-origin
+    expect(follower.state.entries.map((e) => e.id)).toEqual(['b1'])
+  })
+
+  it('drops malformed events of the stream', () => {
+    const stream = tab('a', { storage: new MemoryStorage() })
+    stream.subscribe(() => {})
+    FakeSource.open[0]!.emit('snapshot', { entries: [A] })
+    FakeSource.open[0]!.emit('start', { ...A, id: 'x', game: null })
+    FakeSource.open[0]!.emit('snapshot', null)
+    FakeSource.open[0]!.emit('end', { id: 'a1' })
+    expect(stream.state.entries).toEqual([A])
+  })
+})
+
+describe('the end of the session', () => {
+  it('closes the stream and clears the list of this tab, and tells the other tabs', async () => {
+    const locks = fakeLocks()
+    const a = tab('a', { locks })
+    const b = tab('b', { locks })
+    a.subscribe(() => {})
+    b.subscribe(() => {})
+    FakeSource.open[0]!.emit('snapshot', { entries: [A] })
+    expect(b.state.entries).toHaveLength(1)
+    a.endSession()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(a.state).toEqual({ entries: [], ready: false })
+    expect(a.isLeader()).toBe(false)
+    expect(b.state).toEqual({ entries: [], ready: false })
+    // The follower does not take over the stream of the old session.
+    expect(FakeSource.open).toHaveLength(0)
+    expect(b.isLeader()).toBe(false)
+  })
+
+  it('also tells the other tabs from a tab that has no subscriber', () => {
+    const a = tab('a', { storage: new MemoryStorage() })
+    const other = tab('other', { locks: fakeLocks() })
+    other.subscribe(() => {})
+    a.endSession()
+    expect(other.state).toEqual({ entries: [], ready: false })
+  })
+
+  it('opens a stream again for the next subscriber', async () => {
+    const locks = fakeLocks()
+    const a = tab('a', { locks })
+    a.subscribe(() => {})
+    a.endSession()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSource.open).toHaveLength(0)
+    a.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSource.open).toHaveLength(1)
+  })
+})

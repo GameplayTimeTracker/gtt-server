@@ -35,7 +35,11 @@ export interface PresenceState {
   ready: boolean
 }
 
-type Message = { type: 'snapshot'; entries: LivePresence[] } | { type: 'hello' }
+type Message =
+  | { type: 'snapshot'; entries: LivePresence[] }
+  | { type: 'hello' }
+  /** The session is over (logout or 401): every tab drops the list and its stream. */
+  | { type: 'logout' }
 
 /** The part of a `BroadcastChannel` that this module uses. */
 export interface ChannelLike {
@@ -89,6 +93,37 @@ function browserEnv(): PresenceEnv {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
+const isString = (value: unknown): value is string => typeof value === 'string'
+
+/** Whether `value` has the shape of a `LivePresence`. Data of the channel or the stream is not trusted. */
+export function isLivePresence(value: unknown): value is LivePresence {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.started_at)) return false
+  const { user, game } = value
+  if (!isRecord(user) || !isString(user.id) || !isString(user.username)) return false
+  if (
+    user.display_name !== undefined &&
+    user.display_name !== null &&
+    !isString(user.display_name)
+  ) {
+    return false
+  }
+  return (
+    isRecord(game) &&
+    isString(game.game_id) &&
+    isString(game.name) &&
+    typeof game.verified === 'boolean'
+  )
+}
+
+/** Whether `value` has the shape of a `PresenceEnd`. */
+export function isPresenceEnd(value: unknown): value is PresenceEnd {
+  return isRecord(value) && isString(value.id) && isString(value.user_id)
+}
+
+/** The valid entries of `value`, or `null` when it is not a list. */
+const validEntries = (value: unknown): LivePresence[] | null =>
+  Array.isArray(value) ? value.filter(isLivePresence) : null
+
 /** Newest start first; the order of the server, kept after a `start`. */
 const byStart = (a: LivePresence, b: LivePresence): number =>
   Date.parse(b.started_at) - Date.parse(a.started_at)
@@ -100,17 +135,15 @@ export function applyEvent(
   data: unknown,
 ): LivePresence[] {
   if (type === 'snapshot') {
-    const feed = data as PresenceFeed
-    return Array.isArray(feed?.entries) ? feed.entries.toSorted(byStart) : [...entries]
+    const valid = isRecord(data) ? validEntries((data as Partial<PresenceFeed>).entries) : null
+    return valid ? valid.toSorted(byStart) : [...entries]
   }
   if (type === 'start') {
-    const entry = data as LivePresence
-    if (!isRecord(entry) || typeof entry.id !== 'string') return [...entries]
-    return [...entries.filter((e) => e.id !== entry.id), entry].toSorted(byStart)
+    if (!isLivePresence(data)) return [...entries]
+    return [...entries.filter((e) => e.id !== data.id), data].toSorted(byStart)
   }
-  const end = data as PresenceEnd
-  if (!isRecord(end) || typeof end.id !== 'string') return [...entries]
-  return entries.filter((e) => e.id !== end.id)
+  if (!isPresenceEnd(data)) return [...entries]
+  return entries.filter((e) => e.id !== data.id)
 }
 
 export interface PresenceStream {
@@ -119,6 +152,11 @@ export interface PresenceStream {
   readonly state: PresenceState
   /** Whether this tab holds the stream. */
   isLeader(): boolean
+  /**
+   * The session is over: closes the stream, clears the list, and tells the other tabs to do the same. A tab does
+   * not take part in the election again until a new subscriber comes.
+   */
+  endSession(): void
 }
 
 export function createPresenceStream(overrides: Partial<PresenceEnv> = {}): PresenceStream {
@@ -275,10 +313,13 @@ export function createPresenceStream(overrides: Partial<PresenceEnv> = {}): Pres
     if (channel === null) {
       channel = env.createChannel(CHANNEL_NAME)
       channel?.addEventListener('message', (event) => {
-        const message = event.data as Message
+        const message = event.data
         if (!isRecord(message)) return
-        if (message.type === 'snapshot' && !leader && Array.isArray(message.entries)) {
-          emit({ entries: message.entries, ready: true })
+        const entries = message.type === 'snapshot' ? validEntries(message.entries) : null
+        if (entries !== null) {
+          if (!leader) emit({ entries: entries.toSorted(byStart), ready: true })
+        } else if (message.type === 'logout') {
+          clearForLogout()
         } else if (message.type === 'hello' && leader && state.ready) {
           post({ type: 'snapshot', entries: [...state.entries] })
         }
@@ -296,6 +337,12 @@ export function createPresenceStream(overrides: Partial<PresenceEnv> = {}): Pres
     leave?.()
     leave = null
     stopLeading()
+  }
+
+  /** Leaves the election and drops the list, without a message. */
+  function clearForLogout(): void {
+    leaveElection()
+    emit({ entries: [], ready: false })
   }
 
   function hookPage(): void {
@@ -330,6 +377,18 @@ export function createPresenceStream(overrides: Partial<PresenceEnv> = {}): Pres
       return state
     },
     isLeader: () => leader,
+    endSession() {
+      clearForLogout()
+      if (channel !== null) {
+        post({ type: 'logout' })
+        return
+      }
+      // A tab without a subscriber has no channel, but the other tabs must still hear it.
+      const temporary = env.createChannel(CHANNEL_NAME)
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      temporary?.postMessage({ type: 'logout' } satisfies Message)
+      temporary?.close()
+    },
   }
 }
 
@@ -339,6 +398,11 @@ let shared: PresenceStream | null = null
 export function sharedPresenceStream(): PresenceStream {
   shared ??= createPresenceStream()
   return shared
+}
+
+/** The session is over (logout, revoked session, 401): closes the stream of every tab of the browser. */
+export function endPresenceSession(): void {
+  sharedPresenceStream().endSession()
 }
 
 /** For tests. */
