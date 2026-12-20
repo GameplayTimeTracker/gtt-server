@@ -25,7 +25,7 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
-| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker ([sync.md](sync.md)) |
+| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
 The shell, not the core, opens external links ([ADR 0033]), the cloud's authorize page ([ADR 0044]) and drives the
@@ -227,7 +227,10 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     `session_sync`, `plain_http`, where the refresh token is stored (`token_storage`: `keyring`, `file` or `null`),
     `pending_changes`, `last_connected_at`, `last_synced_at`, the reason for a pause (`paused_reason`), the error of
     the last run (`last_error`) and the answer to the backfill question (`backfill_choice`, `null` until the user
-    answers).
+    answers). It also holds the cloud backup state ([ADR 0067], [ADR 0068]): `save_storage` (the server stores saves; the UI
+    hides every cloud backup control while it is `false`), `cloud_backups` (`on` or `off`, the global switch),
+    `uploads_paused` (`null`, `upload_not_allowed` or `quota_exceeded`) and `cloud_backups_prompt` (the first-connect
+    modal waits; never while the backfill question waits).
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
@@ -252,7 +255,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     after the exchange succeeds. It returns the outcomes of `cloud_connect_begin`.
   - `cloud_games_unidentified()` lists the games that need identifying. `cloud_game_candidates(game_id)` asks the
     server for one game's candidates, and `cloud_user_games()` for all the user's user games.
-    `cloud_game_map(game_id, choice)` sends the decision and returns the user game. `choice` is
+    `cloud_game_map(game_id, choice)` sends the decision and returns a `MapOutcome`: `{ outcome: "mapped", user_game }`, or
+    `{ outcome: "declined" }` when the user does not confirm the dialog that a replaced mapping asks, or another native
+    dialog is open, and nothing changed ([ADR 0069]). `choice` is
     `{ kind: "user_game", user_game_id }`, `{ kind: "sgdb", sgdb_id }` or `{ kind: "unidentified" }`.
     `cloud_games_unidentified()` returns `[{ game_id, name }]`, and `cloud_game_candidates` returns
     `{ outcome: "mapped", user_game }`, `{ outcome: "needs_decision", candidates }` or `{ outcome: "rejected", code }`.
@@ -260,9 +265,19 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     store the user game's name, so the game page gets it from `cloud_user_games`. SGDB search in the
     dialog is `assets_sgdb_search`, which uses the cloud proxy first ([ADR 0046]).
   - `cloud_rejections()` returns the rows of `sync_rejection`, newest first, for the sync details.
+  - Cloud backups ([ADR 0067], [ADR 0068]). `cloud_set_cloud_backups(on)` turns the global switch on or off and returns
+    how many snapshot uploads it queued. `cloud_existing_snapshots()` returns `{ waits, games, total_size }` for the
+    first-connect modal, and `cloud_answer_existing_snapshots(choice)` (`upload` or `skip`) answers it and returns how
+    many uploads it queued. `backups_config_set_cloud_sync(game_id, on)` is the game's toggle and returns the config.
+    `cloud_snapshots(game_id, before)` returns one page `{ snapshots, next_before }` of the game's server snapshots,
+    newest first. `cloud_restore(game_id, remote_id, exact)` downloads a server snapshot into a local `cloud_restore`
+    snapshot and runs the local restore with its native confirmation; it returns `{ snapshot_id, restore }` with
+    `restore` as `backups_restore` returns it (`declined` keeps the local snapshot), and sends `backup-progress` with
+    the operation `cloud_download`. `cloud_restorable_user_games()` lists the user's games that have server snapshots
+    (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
-    `cloud_account_change_url`, `cloud_connect_replace` and `cloud_forget` open native dialogs in the shared slot, and
-    a busy slot gives `declined`.
+    `cloud_account_change_url`, `cloud_connect_replace`, `cloud_forget`, `cloud_restore` and `cloud_game_map` (when it
+    replaces a mapping) open native dialogs in the shared slot, and a busy slot gives `declined`.
 
 Events. The core's bus carries each one except `core-resync` and `update-status`, which the shell makes. The webview
 may listen to them and may not emit any.
@@ -275,10 +290,10 @@ may listen to them and may not emit any.
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window, and by an import) |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
-| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
+| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc`, `move` or `cloud_download`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
-| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error }` (`status` is `null` without an account; the last three are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
+| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
@@ -342,6 +357,7 @@ cloud data (user game names, device and display names).
   - the import reviews of the JSON import and of the v2 import, and the v2 import's Startup shortcut dialog
   - the confirmations of a restore, of a snapshot delete and of a stricter retention
   - the confirmation of a backups root move
+  - the confirmation of a replaced game mapping ([ADR 0069])
   - the update question
   - the cloud connect confirmation, which names the server's origin, and the Change address confirmation, which
     names the old and the new origin ([ADR 0044])
@@ -1393,14 +1409,17 @@ does it write the new root, and it deletes the old blobs last. The copy, its und
 the old blobs all work through folder handles, as GC does: a `<aa>/` folder swapped for a link is never entered. A failure before that write deletes the copies and
 keeps the old root (`backups.move_failed`, with a reason such as `blob_corrupt` when a blob of the old store is
 damaged). A refused folder is `backups.root_rejected` with a reason: `invalid_path`, `not_folder`, `link`, `root`,
-`system_folder`, `blobs_not_empty`, `current_root`, `gtt_data` or `save_path`. The command returns `null` (cancelled),
-`{ outcome: "declined" }` or `{ outcome: "moved", root, left_behind }`; it sends `backup-progress` (operation `move`)
-and no other event. A chosen root that is missing (an unplugged drive) makes snapshots and
-restores fail with `backups.root_unavailable`; the core creates nothing in its place.
+`system_folder`, `blobs_not_empty`, `blobs_foreign_owner`, `current_root`, `gtt_data` or `save_path`. The command
+returns `null` (cancelled), `{ outcome: "declined" }` or `{ outcome: "moved", root, left_behind }`; it sends
+`backup-progress` (operation `move`) and no other event. A chosen root that is missing (an unplugged drive) makes
+snapshots and restores fail with `backups.root_unavailable`; the core creates nothing in its place. On Windows
+`blobs/` gets a private, protected DACL (the user, `SYSTEM` and `Administrators`) in its create call, set again when a
+write finds it changed, and an empty `blobs/` that another account owns is refused with `blobs_foreign_owner`
+([ADR 0052]); a volume without permissions (FAT32, exFAT) is skipped.
 
 ### Native dialogs
 
-Four operations ask in a native dialog from Rust. The core writes the text, with every path escaped and, when the
+Five operations ask in a native dialog from Rust. The core writes the text, with every path escaped and, when the
 dialog names a game, the game's name on the last line. Only the approve button approves. **Cancel**, closing the
 dialog and a busy dialog slot all decline.
 
@@ -1410,10 +1429,14 @@ dialog and a busy dialog slot all decline.
 | `backups_snapshot_delete`        | Delete this snapshot?  | **Delete**                                     |
 | `backups_config_update`          | Keep fewer snapshots?  | **Change**                                     |
 | `backups_root_change_via_picker` | Move the save backups? | **Move**                                       |
+| `cloud_game_map` (only when it replaces a mapping) | Link this game to another server game? | **Change**        |
 
 The restore dialog shows the time and trigger of the snapshot, the save folder (and its resolved form, when it
 differs), the number and size of the files to write, and for an exact restore the files to delete (at most 15 named,
-then "and N more"). The root move dialog shows the number and size of the blobs, and the old and the new folder.
+then "and N more"). A cloud restore uses the same dialog (`cloud_restore` runs the local restore): it shows the server
+snapshot's time as "Taken", and names the device that made it and the game's name on the server, each cleaned and on its
+own line ([ADR 0069]). The root move dialog shows the number and size of the blobs, and the old and the new folder. The
+remap dialog names the local game and the old and the new server game; a first mapping needs none.
 
 ### Errors
 
@@ -1468,6 +1491,9 @@ The cloud commands fail with `cloud.<name>` codes ([ADR 0044]), with fixed text 
 | `cloud.sgdb_unknown`       | SGDB does not know the ID (`games.sgdb_unknown`)                                     |
 | `cloud.offset_out_of_range` | The imported playtime is out of range (`games.offset_out_of_range`)                 |
 | `cloud.rate_limited`       | `429` or `503`; `details` hold `retry_after_secs` when the server sent it            |
+| `cloud.not_mapped`         | The game has no mapping to a user game of the server (cloud restore)                 |
+| `cloud.no_save_storage`    | The server has no save storage (cloud restore)                                       |
+| `cloud.download_not_allowed` | The server does not let this device download saves (`devices.download_not_allowed`) |
 
 `game.conflict` (an SGDB ID that another local game has, naming that game) and `game.not_deleted` also come from the
 cloud and deleted-games commands.
@@ -1537,7 +1563,8 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
     running sessions, `startup.launch_on_login`, internal state (the backups root too), snapshots and blobs. Only
     registry settings are exported.
   - `backup_configs` holds one entry for each game with a save backup config: the columns of `game_backup_config`
-    ([ADR 0031]). The writer always writes version 2.
+    ([ADR 0031]), with the game's cloud backups toggle `cloud_sync` since D1. That field came without a version
+    bump: no build that writes version 2 was released ([ADR 0067]). The writer always writes version 2.
   - Absolute paths are exported as they are.
   - The file is written to a temporary file in the chosen folder and then renamed. On Unix the temporary file is
     created with mode `0600`, whatever the umask, so the export (the whole library) is readable by the user only, like
@@ -1677,3 +1704,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0052]: ../decisions/0052-a-private-blob-store-on-windows.md
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
+[ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
