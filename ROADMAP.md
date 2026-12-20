@@ -34,7 +34,7 @@ SGDB, and pairing end to end against the real desktop.
 - Web UI: browse snapshots, download as zip.
 - Admin save access behind the confirmation string, with audit logging.
 
-**Done.** The save sync types come from `gtt-common` `v0.2.1`, and `server-info` says `save_storage: true`
+**Done.** The save sync types come from `gtt-common` `v0.2.2` (shared path rules, ADR 0067), and `server-info` says `save_storage: true`
 ([ADR 0059](docs/decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md)). Every save route
 with its auth, CSRF group, body limit and error codes, upload chunks of 4 MiB within the request timeouts, and a stall
 timeout for downloads ([ADR 0060](docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md)).

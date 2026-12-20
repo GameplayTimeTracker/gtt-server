@@ -295,6 +295,8 @@ db_test! {
         let cases = [
             (body(Uuid::now_v7(), at, vec![file("ok", &content), file("a/../b", &content)]), json!({ "reason": "path_invalid", "index": 1 })),
             (body(Uuid::now_v7(), at, vec![file("CON.txt", &content)]), json!({ "reason": "path_invalid", "index": 0 })),
+            (body(Uuid::now_v7(), at, vec![file("ok", &content), file("save?.dat", &content)]), json!({ "reason": "path_invalid", "index": 1 })),
+            (body(Uuid::now_v7(), at, vec![file("ok", &content), file("a/COM0.sav", &content)]), json!({ "reason": "path_invalid", "index": 1 })),
             (body(Uuid::now_v7(), at, vec![file("x", &content), file("Save", &content), file("save", &content)]), json!({ "reason": "path_conflict", "index": 2 })),
             (body(Uuid::now_v7(), at, vec![file("save", &content), file("save/slot1", &content)]), json!({ "reason": "path_conflict", "index": 1 })),
             (body(Uuid::now_v7(), &future, vec![file("a", &content)]), json!({ "reason": "created_at_in_future" })),
