@@ -245,6 +245,25 @@ export type GameSeconds = {
 	seconds: number,
 };
 
+/**
+ *  `GET /api/v1/games/{game_id}/stats`: the shared stats of a verified catalog game; any other ID is `404`. As old as
+ *  the cached ranking of the game.
+ */
+export type GameStats = {
+	game: PublicGame,
+	week: GameStatsWindow,
+	all_time: GameStatsWindow,
+};
+
+/**  One window of [`GameStats`]: anonymous sums. */
+export type GameStatsWindow = {
+	/**  The users with at least [`RANKING_MIN_SECONDS`] in the window. */
+	players: number,
+	/**  [`SourceSeconds::total`] of `sources`. */
+	total_seconds: number,
+	sources: SourceSeconds,
+};
+
 /**  One entry of `GET /api/v1/stats/games` (a list, one per user game that is not deleted). */
 export type GameTotals = {
 	user_game_id: string,
@@ -336,6 +355,14 @@ export type PasswordResetRequest = {
 	temporary_password: string,
 };
 
+/**  Public seconds in one window. */
+export type PeriodTotals = {
+	/**  [`SourceSeconds::total`] of `sources`. */
+	total_seconds: number,
+	/**  `offset` is always `0` in a week: the imported offsets have no date. */
+	sources: SourceSeconds,
+};
+
 /**  The desktop's operating system, as stored on its device. */
 export type Platform = "windows" | "linux";
 
@@ -413,6 +440,36 @@ export type PublicGame = {
 	verified: boolean,
 };
 
+/**  `GET /api/v1/users/{id}`. An unknown, ineligible or deleted user is `404`, except the caller's own profile. */
+export type PublicProfile = {
+	user: PublicUser,
+	/**  When the account was created. */
+	member_since: string,
+	/**  `false` only on the caller's own profile while their default visibility is `private`: others get `404`. */
+	visible_to_others: boolean,
+	/**  The user's public live sessions, as in the feed, newest start first. */
+	now_playing: LivePresence[],
+	totals: PublicTotals,
+	/**
+	 *  The identified games with public time or an offset, the most played first. Unidentified games count only in
+	 *  `totals`.
+	 */
+	games: PublicProfileGame[],
+};
+
+/**  One identified, not deleted user game of a [`PublicProfile`]. */
+export type PublicProfileGame = {
+	game: PublicGame,
+	week: PeriodTotals,
+	all_time: PeriodTotals,
+};
+
+/**  A user's public seconds over every game, unidentified ones included. */
+export type PublicTotals = {
+	week: PeriodTotals,
+	all_time: PeriodTotals,
+};
+
 /**  A user as other users see them. */
 export type PublicUser = {
 	id: string,
@@ -427,6 +484,60 @@ export type QuotaExceededDetails = {
 	used_bytes: number,
 	reserved_bytes: number,
 };
+
+/**  The answer of `GET /api/v1/rankings`. */
+export type Ranking = {
+	window: RankingWindow,
+	by: RankingBy,
+	/**  The game of a per-game ranking; `null` for the overall ranking. */
+	game?: PublicGame | null,
+	/**  The first UTC day of a week, `YYYY-MM-DD`; `null` for all time. */
+	from_day?: string | null,
+	/**  The last UTC day of a week (today), `YYYY-MM-DD`, included; `null` for all time. */
+	to_day?: string | null,
+	/**  When the sums were computed; at most [`RANKING_CACHE_SECONDS`] old. */
+	computed_at: string,
+	/**  At most [`RANKING_MAX_ENTRIES`], best first. */
+	entries: RankingEntry[],
+	/**  The caller's own entry when they are eligible and ranked below `entries`; else `null`. */
+	me?: RankingEntry | null,
+};
+
+/**  What a [`Ranking`] ranks by. */
+export type RankingBy = 
+/**  The sum of every source. */
+"total" | 
+/**  Tracked seconds only. */
+"tracked";
+
+/**  One user of a [`Ranking`]. */
+export type RankingEntry = {
+	/**  From 1. Ties share a rank (1, 1, 3) and are ordered by username. */
+	rank: number,
+	user: PublicUser,
+	/**  [`SourceSeconds::total`] of `sources`, whatever the ranking is by. */
+	total_seconds: number,
+	sources: SourceSeconds,
+};
+
+/**  The query of `GET /api/v1/rankings`. A bad value is `validation.invalid_body` on `query`. */
+export type RankingQuery = {
+	window: RankingWindow,
+	/**
+	 *  A verified catalog game; any other ID is `404`. Without it the ranking is over every game, the unidentified
+	 *  ones too.
+	 */
+	game_id?: string | null,
+	/**  [`RankingBy::Total`] when missing. */
+	by?: RankingBy | null,
+};
+
+/**  The window of a [`Ranking`]. */
+export type RankingWindow = 
+/**  The last [`RANKING_WEEK_DAYS`] UTC days, without offsets. */
+"week" | 
+/**  Every day, plus the imported offsets. */
+"all_time";
 
 /**
  *  `POST /api/v1/auth/register` ([ADR 0037]). `invite_token` is required in `invite` mode; in `open` mode a given

@@ -87,6 +87,8 @@ pub struct AppState {
     proxy_warning_sent: Arc<AtomicBool>,
     /// Presence on this replica: the broadcast channel of the feed, its listener and the stream slots ([`presence`]).
     presence: presence::PresenceHub,
+    /// The ranking sums of this replica ([`public::cache`]).
+    rankings: Arc<public::cache::RankingCache>,
 }
 
 impl AppState {
@@ -115,6 +117,7 @@ impl AppState {
             sgdb: None,
             proxy_warning_sent: Arc::default(),
             presence: presence::PresenceHub::default(),
+            rankings: Arc::default(),
         }
     }
 
@@ -187,6 +190,18 @@ impl AppState {
     pub(crate) fn with_presence(mut self, settings: presence::StreamSettings) -> Self {
         self.presence = presence::PresenceHub::new(settings);
         self
+    }
+
+    /// Replaces the ranking cache, for tests that move its clock.
+    #[cfg(test)]
+    pub(crate) fn with_rankings(mut self, cache: public::cache::RankingCache) -> Self {
+        self.rankings = Arc::new(cache);
+        self
+    }
+
+    /// The ranking cache of this replica.
+    pub fn rankings(&self) -> &public::cache::RankingCache {
+        &self.rankings
     }
 
     /// The presence hub of this replica.

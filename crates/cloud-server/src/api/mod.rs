@@ -70,6 +70,9 @@
 //! | `DELETE /api/v1/presence/{local_game_id}`      | bearer                           | [`presence::delete`]        |
 //! | `GET /api/v1/presence`                         | `stats.view_public`              | [`presence::feed`]          |
 //! | `GET /api/v1/presence/stream`                  | `stats.view_public`              | [`presence::stream`]        |
+//! | `GET /api/v1/rankings`                         | `stats.view_public`              | [`public::ranking`]         |
+//! | `GET /api/v1/games/{game_id}/stats`            | `stats.view_public`              | [`public::game_stats`]      |
+//! | `GET /api/v1/users/{id}`                       | `stats.view_public`              | [`public::profile`]         |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -89,6 +92,7 @@ pub mod me;
 pub mod oauth;
 pub mod presence;
 pub mod privacy;
+pub mod public;
 pub mod register;
 pub mod retention;
 pub mod server_info;
@@ -200,6 +204,10 @@ fn session_routes(state: AppState) -> Router<AppState> {
         // device's `{local_game_id}` in [`bearer_routes`].
         .route("/api/v1/presence", get(presence::feed))
         .route("/api/v1/presence/stream", get(presence::stream))
+        // Rankings, shared stats and profiles take only the cookie too (ADR 0072, 0076).
+        .route("/api/v1/rankings", get(public::ranking))
+        .route("/api/v1/games/{game_id}/stats", get(public::game_stats))
+        .route("/api/v1/users/{id}", get(public::profile))
         // `GET` takes a bearer token too, but `GET` is never checked. `{target}` is the snapshot ID, or
         // `<id>:undelete` and `<id>:purge` for the cookie-only actions that share the path (ADR 0060), which is why
         // it is in this group. `trash` is a static segment and wins over `{target}`.

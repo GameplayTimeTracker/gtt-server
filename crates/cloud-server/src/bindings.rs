@@ -7,6 +7,7 @@
 //! [ADR 0041]: ../../../docs/decisions/0041-the-m5-web-ui.md
 //! [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 //! [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
+//! [ADR 0076]: ../../../docs/decisions/0076-public-profiles-shared-game-stats-and-rankings.md
 
 use std::path::Path;
 
@@ -15,13 +16,15 @@ use specta_typescript::Typescript;
 
 use protocol::{
     AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
-    DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameTotals, GameTotalsQuery,
-    LivePresence, Platform, PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate,
-    PrivateSession, PrivateSessionRequest, PublicGame, PublicUser, RegistrationMode,
-    RetentionPolicy, RetentionRule, RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo,
-    SessionListItem, SessionListPage, SessionListQuery, SessionSource, Snapshot, SnapshotListPage,
-    SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, SourceSeconds, StorageUsage, Totals,
-    TrashList, TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail, Visibility,
+    DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameStats, GameStatsWindow,
+    GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, Platform, PresenceEnd, PresenceFeed,
+    PrivacySettings, PrivacyUpdate, PrivateSession, PrivateSessionRequest, PublicGame,
+    PublicProfile, PublicProfileGame, PublicTotals, PublicUser, Ranking, RankingBy, RankingEntry,
+    RankingQuery, RankingWindow, RegistrationMode, RetentionPolicy, RetentionRule,
+    RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage,
+    SessionListQuery, SessionSource, Snapshot, SnapshotListPage, SnapshotManifest,
+    SnapshotManifestFile, SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList,
+    TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail, Visibility,
 };
 
 use crate::{
@@ -127,6 +130,18 @@ fn types() -> Types {
         .register::<LivePresence>()
         .register::<PresenceFeed>()
         .register::<PresenceEnd>()
+        // S2 ([ADR 0076]): rankings, the shared stats of a game and public profiles.
+        .register::<RankingWindow>()
+        .register::<RankingBy>()
+        .register::<RankingQuery>()
+        .register::<RankingEntry>()
+        .register::<Ranking>()
+        .register::<GameStatsWindow>()
+        .register::<GameStats>()
+        .register::<PeriodTotals>()
+        .register::<PublicTotals>()
+        .register::<PublicProfileGame>()
+        .register::<PublicProfile>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

@@ -13,6 +13,7 @@ mod login_limits;
 mod pairing;
 mod presence;
 mod privacy;
+mod public;
 mod quota;
 mod register;
 mod reset_password;
