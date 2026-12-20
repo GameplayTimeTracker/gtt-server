@@ -25,7 +25,7 @@ pub async fn get(
         api_version: API_VERSION,
         // S1: the save routes exist (ADR 0059).
         save_storage: true,
-        // S2 sets it once presence and the privacy routes exist (ADR 0072).
-        social: false,
+        // S2: presence, the feed and the privacy routes exist (ADR 0072).
+        social: true,
     }))
 }
