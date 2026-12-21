@@ -55,6 +55,7 @@ fn admin_routes(id: Uuid) -> Vec<(Method, String, Option<Value>)> {
             "/api/v1/admin/settings/registration".into(),
             Some(json!({ "mode": "open" })),
         ),
+        (Method::GET, "/api/v1/admin/sgdb".into(), None),
     ]
 }
 

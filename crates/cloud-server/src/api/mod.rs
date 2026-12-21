@@ -39,6 +39,7 @@
 //! | `DELETE /api/v1/admin/invites/{id}`            | `users.manage`                   | [`admin::revoke_invite`]    |
 //! | `GET /api/v1/admin/settings/registration`      | `server.settings`                | [`admin::get_registration`] |
 //! | `PUT /api/v1/admin/settings/registration`      | `server.settings`                | [`admin::set_registration`] |
+//! | `GET /api/v1/admin/sgdb`                       | `server.settings`                | [`admin::sgdb_status`]      |
 //! | `POST /api/v1/oauth/authorize`                 | session                          | [`oauth::authorize`]        |
 //! | `GET /api/v1/devices`                          | session                          | [`devices::list`]           |
 //! | `PATCH /api/v1/devices/{id}`                   | session                          | [`devices::update`]         |
@@ -56,6 +57,9 @@
 //! | `GET /api/v1/stats/games`                      | session                          | [`stats::game_totals`]      |
 //! | `GET /api/v1/sgdb/search?term=`                | session or bearer                | [`sgdb::search`]            |
 //! | `GET /api/v1/sgdb/games/{sgdb_id}`             | session or bearer                | [`sgdb::game`]              |
+//! | `GET /api/v1/sgdb/games/{sgdb_id}/assets`      | session or bearer                | [`sgdb::assets`]            |
+//! | `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image` | session or bearer    | [`sgdb::asset_image`]       |
+//! | `GET /api/v1/sgdb/games/{sgdb_id}/image`       | session or bearer                | [`sgdb::best_image`]        |
 //! | `POST /api/v1/uploads`                         | bearer, `can_upload`             | [`uploads::create`]         |
 //! | `PATCH /api/v1/uploads/{id}`                   | bearer, `can_upload`             | [`uploads::append`]         |
 //! | `HEAD /api/v1/uploads/{id}`                    | bearer, `can_upload`             | [`uploads::head`]           |
@@ -211,6 +215,7 @@ fn session_routes(state: AppState) -> Router<AppState> {
             "/api/v1/admin/settings/registration",
             get(admin::get_registration).put(admin::set_registration),
         )
+        .route("/api/v1/admin/sgdb", get(admin::sgdb_status))
         .route("/api/v1/oauth/authorize", post(oauth::authorize))
         .route("/api/v1/devices", get(devices::list))
         // `/api/v1/devices/me` (in [`bearer_routes`]) is a static segment, and wins over `{id}`.
@@ -288,6 +293,13 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         )
         .route("/api/v1/sgdb/search", get(sgdb::search))
         .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
+        // ADR 0084: the asset list and the images, found by asset ID, never by URL.
+        .route("/api/v1/sgdb/games/{sgdb_id}/assets", get(sgdb::assets))
+        .route(
+            "/api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image",
+            get(sgdb::asset_image),
+        )
+        .route("/api/v1/sgdb/games/{sgdb_id}/image", get(sgdb::best_image))
         // The tus routes (ADR 0061): the version check first; `Tus-Resumable` on every answer comes from
         // `request_context::layer`. A chunk is read by the handler itself, up to the chunk size.
         .route(

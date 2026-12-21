@@ -199,6 +199,8 @@ async fn serve() -> anyhow::Result<()> {
 
     // The data volume, before the database: a wrong mount stops the server at once (ADR 0061).
     let blobs = LocalBlobStore::open(&config.data_dir).await?;
+    // The SGDB image cache's folders (ADR 0084), with or without a key: its eviction and sweep run either way.
+    cloud_server::sgdb_images::ImageFiles::open(&config.data_dir).await?;
     tracing::info!(path = %config.data_dir.display(), "the data volume is ready");
 
     // Makes the dummy hash, which takes one hash's time.

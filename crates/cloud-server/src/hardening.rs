@@ -3,8 +3,8 @@
 //! - [`finish_response`] runs on every response, from the outermost middleware ([`crate::request_context::layer`]),
 //!   so it also covers the 404, 405, 408, 413 and 429 answers that no handler wrote. It adds the CSP (unless the
 //!   handler set one: the downloads, [ADR 0063]), `nosniff`, `Referrer-Policy`, HSTS over TLS,
-//!   `Cache-Control: no-store` under `/api/` (unless the handler set one: the pictures, [ADR 0083]), and turns a
-//!   plain-text 413 or 408 into the JSON error shape. No route
+//!   `Cache-Control: no-store` under `/api/` (unless the handler set one: the pictures, [ADR 0083], and the SGDB
+//!   images, [ADR 0084]), and turns a plain-text 413 or 408 into the JSON error shape. No route
 //!   sends CORS headers, and nothing here adds them.
 //! - [`BODY_LIMIT`] is the body size limit of every route, [`REQUEST_BODY_TIMEOUT`] and [`REQUEST_TIMEOUT`] the
 //!   request timeouts of [ADR 0042]: see [`crate::app`] for the layers. [`DOWNLOAD_STALL_TIMEOUT`] is the stall
@@ -14,6 +14,7 @@
 //! [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
 //! [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
 //! [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+//! [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
 //! [cloud.md § Security headers and request limits]: ../../../docs/architecture/cloud.md#security-headers-and-request-limits
 
 use std::time::Duration;
@@ -244,7 +245,8 @@ pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response 
     }
     // API answers hold personal data. The web UI's files keep their own cache headers. A `Cache-Control` that the
     // handler set stays: a picture never changes behind its ID, so its route sends `private, max-age=31536000,
-    // immutable` ([ADR 0083]); every other API handler that sets one sends `no-store`.
+    // immutable` ([ADR 0083]), and the SGDB images send `private, max-age=86400` ([ADR 0084]); every other API
+    // handler that sets one sends `no-store`.
     if is_api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

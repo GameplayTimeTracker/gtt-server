@@ -34,6 +34,7 @@ pub mod retention;
 pub mod rollup;
 pub mod server;
 pub mod settings;
+pub mod sgdb_images;
 pub mod sgdb_proxy;
 pub mod slots;
 pub mod stats;
@@ -86,6 +87,9 @@ pub struct AppState {
     blob_download_slots: Arc<downloads::DownloadSlots>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
+    /// The SGDB image cache on the data volume ([`sgdb_images`]), with or without a key: its eviction and sweep run
+    /// either way.
+    sgdb_images: sgdb_images::ImageCache,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
     proxy_warning_sent: Arc<AtomicBool>,
     /// Presence on this replica: the broadcast channel of the feed, its listener and the stream slots ([`presence`]).
@@ -112,6 +116,8 @@ impl AppState {
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
         let pictures = pictures::PictureStore::new(&config.data_dir);
+        let sgdb_images =
+            sgdb_images::ImageCache::new(&config.data_dir, config.sgdb_cache_max_bytes);
         Self {
             db,
             config: Arc::new(config),
@@ -124,6 +130,7 @@ impl AppState {
             download_slots: Arc::default(),
             blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
             sgdb: None,
+            sgdb_images,
             proxy_warning_sent: Arc::default(),
             presence: presence::PresenceHub::default(),
             rankings: Arc::default(),
@@ -135,7 +142,7 @@ impl AppState {
     /// Turns the SGDB proxy on with this upstream: `main` passes [`sgdb_proxy::client`] when `GTT_SGDB_API_KEY` is
     /// set, tests a fake.
     pub fn with_sgdb(self, upstream: Arc<dyn sgdb::SgdbSource>) -> Self {
-        let proxy = sgdb_proxy::SgdbProxy::new(self.db.clone(), upstream);
+        let proxy = sgdb_proxy::SgdbProxy::new(self.db.clone(), upstream, self.sgdb_images.clone());
         self.with_sgdb_proxy(proxy)
     }
 
@@ -150,12 +157,17 @@ impl AppState {
         self.sgdb.as_ref()
     }
 
+    /// The SGDB image cache.
+    pub fn sgdb_images(&self) -> &sgdb_images::ImageCache {
+        &self.sgdb_images
+    }
+
     /// Starts the background work of this state: pruning the rate limits every minute, deleting expired grace rows
     /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), expiring uploads every 10 minutes
     /// ([`uploads::spawn_expiry`], under its job lock, [`jobs`]), the admin unlocks that expired a day ago every 10
     /// minutes, the trash purge and blob GC hourly, retention daily and the orphan sweep daily (each under its own
     /// job lock, [`gc`], [`retention`]), old SGDB cache rows daily
-    /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
+    /// ([`sgdb_proxy::spawn_cleanup`]), the SGDB image eviction hourly ([`sgdb_images::spawn_eviction`]), and, with the proxy on, checking unverified catalog games hourly
     /// ([`games::spawn_verifier`]). Also the presence listener ([`presence::PresenceHub::spawn_listener`]) and the
     /// stale live sessions every minute ([`presence::spawn_stale`], under its job lock), and the purge of deleted users
     /// hourly ([`deletion::spawn_purge`], under its job lock). `main` aborts them at shutdown.
@@ -173,8 +185,14 @@ impl AppState {
                 self.config.trash_retention_days,
             ),
             retention::spawn_daily(self.db.clone()),
-            gc::spawn_orphan_sweep(self.db.clone(), self.blobs.clone(), self.pictures.clone()),
+            gc::spawn_orphan_sweep(
+                self.db.clone(),
+                self.blobs.clone(),
+                self.pictures.clone(),
+                self.sgdb_images.files.clone(),
+            ),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
+            sgdb_images::spawn_eviction(self.db.clone(), self.sgdb_images.clone()),
             deletion::spawn_purge(
                 self.db.clone(),
                 self.blobs.clone(),

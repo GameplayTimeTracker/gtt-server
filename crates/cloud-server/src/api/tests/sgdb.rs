@@ -5,7 +5,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -13,7 +13,9 @@ use std::{
 use axum::http::{StatusCode, header};
 use protocol::MAX_SGDB_ID;
 use serde_json::json;
-use sgdb::{Asset, AssetKind, DownloadedImage, Game, SgdbError, SgdbFuture, SgdbSource};
+use sgdb::{
+    Asset, AssetKind, DownloadedImage, Game, ImageFormat, SgdbError, SgdbFuture, SgdbSource,
+};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
@@ -35,36 +37,58 @@ pub(super) enum Mode {
 }
 
 /// A fake SGDB: counts its calls, can fail, and can hold every call until the test lets it go.
+///
+/// Its asset lists ([`fake_assets`]) and downloads ([`fake_image`]) are made from the IDs, so a test knows them.
 pub(super) struct FakeSgdb {
     calls: AtomicUsize,
+    lists: AtomicUsize,
+    downloads: AtomicUsize,
     mode: Mutex<Mode>,
-    gate: Option<Semaphore>,
+    held: AtomicBool,
+    gate: Semaphore,
 }
 
 impl FakeSgdb {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
+            lists: AtomicUsize::new(0),
+            downloads: AtomicUsize::new(0),
             mode: Mutex::new(Mode::Ok),
-            gate: None,
+            held: AtomicBool::new(false),
+            gate: Semaphore::new(0),
         })
     }
 
     /// A fake whose calls wait until [`FakeSgdb::release`].
     pub(super) fn held() -> Arc<Self> {
-        Arc::new(Self {
-            calls: AtomicUsize::new(0),
-            mode: Mutex::new(Mode::Ok),
-            gate: Some(Semaphore::new(0)),
-        })
+        let fake = Self::new();
+        fake.hold(true);
+        fake
+    }
+
+    /// Holds every call from now on (until [`FakeSgdb::release`]), or not.
+    pub(super) fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::SeqCst);
     }
 
     pub(super) fn release(&self, n: usize) {
-        self.gate.as_ref().unwrap().add_permits(n);
+        self.gate.add_permits(n);
     }
 
+    /// Every call: searches, lookups, lists and downloads.
     pub(super) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The asset list calls.
+    pub(super) fn lists(&self) -> usize {
+        self.lists.load(Ordering::SeqCst)
+    }
+
+    /// The downloads.
+    pub(super) fn downloads(&self) -> usize {
+        self.downloads.load(Ordering::SeqCst)
     }
 
     pub(super) fn set(&self, mode: Mode) {
@@ -73,8 +97,8 @@ impl FakeSgdb {
 
     async fn enter(&self) -> Result<(), SgdbError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(gate) = &self.gate {
-            gate.acquire().await.unwrap().forget();
+        if self.held.load(Ordering::SeqCst) {
+            self.gate.acquire().await.unwrap().forget();
         }
         let mode = *self.mode.lock().unwrap();
         match mode {
@@ -118,13 +142,90 @@ impl SgdbSource for FakeSgdb {
         })
     }
 
-    fn assets(&self, _game_id: u64, _kind: AssetKind) -> SgdbFuture<'_, Vec<Asset>> {
-        Box::pin(async { Err(SgdbError::NotFound) })
+    fn assets(&self, game_id: u64, kind: AssetKind) -> SgdbFuture<'_, Vec<Asset>> {
+        Box::pin(async move {
+            self.lists.fetch_add(1, Ordering::SeqCst);
+            self.enter().await?;
+            if game_id == UNKNOWN_ID {
+                return Err(SgdbError::NotFound);
+            }
+            Ok(fake_assets(game_id, kind))
+        })
     }
 
-    fn download<'a>(&'a self, _asset: &'a Asset) -> SgdbFuture<'a, DownloadedImage> {
-        Box::pin(async { Err(SgdbError::NotFound) })
+    fn download<'a>(&'a self, asset: &'a Asset) -> SgdbFuture<'a, DownloadedImage> {
+        Box::pin(async move {
+            self.downloads.fetch_add(1, Ordering::SeqCst);
+            self.enter().await?;
+            // The real client checks the URL against its allowlist; the fake checks that it is the listed one.
+            assert_eq!(
+                asset.url,
+                fake_url(asset.id),
+                "the download must use the listed URL"
+            );
+            let (format, bytes) = fake_image(asset.id);
+            Ok(DownloadedImage { format, bytes })
+        })
     }
+}
+
+/// The offsets of the fake's assets from `game_id * 100`.
+pub(super) mod asset {
+    /// A 256×256 PNG icon.
+    pub const ICON_PNG: u64 = 1;
+    /// A 256×256 ICO icon: left out of every list.
+    pub const ICON_ICO: u64 = 2;
+    /// A 512×512 PNG icon: the best icon.
+    pub const ICON_BEST: u64 = 3;
+    /// A 64×64 icon listed as PNG whose bytes are an ICO: never stored.
+    pub const ICON_LIES: u64 = 4;
+    /// A 1920×620 JPEG hero: the best hero.
+    pub const HERO_JPEG: u64 = 5;
+    /// A 1920×1080 WebP hero.
+    pub const HERO_WEBP: u64 = 6;
+}
+
+pub(super) fn fake_url(id: u64) -> String {
+    format!("https://cdn2.steamgriddb.com/file/{id}.img")
+}
+
+/// The fake's list of a game: icons 1 to 4, heroes 5 and 6 (offsets of [`asset`] from `game_id * 100`).
+pub(super) fn fake_assets(game_id: u64, kind: AssetKind) -> Vec<Asset> {
+    let item = |offset: u64, width: u32, height: u32, format: ImageFormat| Asset {
+        id: game_id * 100 + offset,
+        game_id,
+        kind,
+        width,
+        height,
+        format,
+        score: 0,
+        url: fake_url(game_id * 100 + offset),
+    };
+    match kind {
+        AssetKind::Icon => vec![
+            item(asset::ICON_PNG, 256, 256, ImageFormat::Png),
+            item(asset::ICON_ICO, 256, 256, ImageFormat::Ico),
+            item(asset::ICON_BEST, 512, 512, ImageFormat::Png),
+            item(asset::ICON_LIES, 64, 64, ImageFormat::Png),
+        ],
+        AssetKind::Hero => vec![
+            item(asset::HERO_JPEG, 1920, 620, ImageFormat::Jpeg),
+            item(asset::HERO_WEBP, 1920, 1080, ImageFormat::Webp),
+        ],
+    }
+}
+
+/// The fake's bytes of an asset: the magic number of its format, then the asset ID.
+pub(super) fn fake_image(id: u64) -> (ImageFormat, Vec<u8>) {
+    let (format, magic): (ImageFormat, &[u8]) = match id % 100 {
+        asset::ICON_LIES | asset::ICON_ICO => (ImageFormat::Ico, &[0, 0, 1, 0, 1, 0]),
+        asset::HERO_JPEG => (ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF, 0xE0]),
+        asset::HERO_WEBP => (ImageFormat::Webp, b"RIFF\0\0\0\0WEBPVP8 "),
+        _ => (ImageFormat::Png, b"\x89PNG\r\n\x1a\n"),
+    };
+    let mut bytes = magic.to_vec();
+    bytes.extend_from_slice(format!("asset {id}").as_bytes());
+    (format, bytes)
 }
 
 /// A server with the proxy on, the fake upstream, and the rate limits on a manual clock.
@@ -133,11 +234,24 @@ pub(super) fn server_with(
     fake: &Arc<FakeSgdb>,
     gate: Option<UpstreamGate>,
 ) -> Server {
-    let state = state_with_config(pool.clone(), config(), hasher(4), NoAssets)
+    server_with_config(pool, fake, gate, config())
+}
+
+/// [`server_with`] with this config (an image cache cap, say).
+pub(super) fn server_with_config(
+    pool: PgPool,
+    fake: &Arc<FakeSgdb>,
+    gate: Option<UpstreamGate>,
+    config: crate::Config,
+) -> Server {
+    let state = state_with_config(pool.clone(), config, hasher(4), NoAssets)
         .with_limits(Limits::new(Clock::manual()));
     let upstream: Arc<dyn SgdbSource> = fake.clone();
     let state = match gate {
-        Some(gate) => state.with_sgdb_proxy(SgdbProxy::with_gate(pool, upstream, gate)),
+        Some(gate) => {
+            let images = state.sgdb_images().clone();
+            state.with_sgdb_proxy(SgdbProxy::with_gate(pool, upstream, images, gate))
+        }
         None => state.with_sgdb(upstream),
     };
     Server {

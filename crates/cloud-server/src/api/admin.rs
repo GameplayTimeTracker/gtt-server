@@ -1,7 +1,7 @@
 //! The admin API under `/api/v1/admin` ([ADR 0037]): users, roles, invites and the registration mode, and the
 //! deletion of users and its cancel ([ADR 0077]). A deleted user's tombstone is in no list and `404` on every route.
 //!
-//! Every route needs `users.manage` (the registration setting: `server.settings`); without it `403 auth.forbidden`,
+//! Every route needs `users.manage` (the registration setting and the SGDB status: `server.settings`); without it `403 auth.forbidden`,
 //! without a session `401 auth.unauthenticated`. Each change writes exactly one `audit_log` row in the transaction that
 //! makes it: the actor, the action, the target, details without secrets, and the client IP. A request that changes
 //! nothing (the same value again) writes no row.
@@ -28,8 +28,8 @@ use crate::{
         ApiJson,
         types::{
             AdminUser, CreateInviteRequest, CreateUserRequest, CreatedInvite, InviteInfo,
-            PasswordResetRequest, RegistrationSettings, RoleInfo, SetRolesRequest,
-            UpdateUserRequest,
+            PasswordResetRequest, RegistrationSettings, RoleInfo, SetRolesRequest, SgdbCacheRows,
+            SgdbImageCacheStatus, SgdbReplicaCounters, SgdbStatus, UpdateUserRequest,
         },
     },
     audit,
@@ -40,7 +40,7 @@ use crate::{
     error::{ApiError, FieldError, FieldErrors},
     invites, presence,
     request_context::RequestContext,
-    settings,
+    settings, sgdb_images,
     users::{self, NewUser},
 };
 
@@ -542,4 +542,59 @@ pub async fn set_registration(
     }
     tx.commit().await?;
     Ok(Json(body))
+}
+
+/// `GET /api/v1/admin/sgdb` (`server.settings`): the SGDB proxy's status ([ADR 0084]): whether a key is set, the
+/// answer cache's rows by kind, the image cache, this replica's counters and the catalog's verified and unverified
+/// games.
+///
+/// [ADR 0084]: ../../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+pub async fn sgdb_status(
+    State(state): State<AppState>,
+    _admin: RequirePermission<ServerSettings>,
+) -> Result<Json<SgdbStatus>, ApiError> {
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    let (search, game, assets, not_found): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE NOT nf AND cache_key LIKE 'search:%'),
+                count(*) FILTER (WHERE NOT nf AND cache_key LIKE 'game:%'),
+                count(*) FILTER (WHERE NOT nf AND cache_key LIKE 'assets:%'),
+                count(*) FILTER (WHERE nf)
+         FROM (SELECT cache_key, response = to_jsonb('not_found'::text) AS nf FROM sgdb_cache) c",
+    )
+    .fetch_one(state.db())
+    .await?;
+    let (verified, unverified): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE verified_at IS NOT NULL), count(*) FILTER (WHERE verified_at IS NULL)
+         FROM games WHERE merged_into_game_id IS NULL",
+    )
+    .fetch_one(state.db())
+    .await?;
+    let usage = sgdb_images::usage(state.db()).await?;
+    let counters = state
+        .sgdb()
+        .map(|proxy| proxy.counters())
+        .unwrap_or_default();
+    Ok(Json(SgdbStatus {
+        key_set: state.sgdb().is_some(),
+        cache: SgdbCacheRows {
+            search: count(search),
+            game: count(game),
+            assets: count(assets),
+            not_found: count(not_found),
+        },
+        images: SgdbImageCacheStatus {
+            files: usage.files,
+            bytes: usage.bytes,
+            cap_bytes: state.sgdb_images().cap_bytes,
+            oldest_used_at: usage.oldest_used_at,
+        },
+        replica: SgdbReplicaCounters {
+            upstream_requests: counters.upstream_requests,
+            upstream_failures: counters.upstream_failures,
+            busy_refusals: counters.busy_refusals,
+            last_failure_at: counters.last_failure_at,
+        },
+        verified_games: count(verified),
+        unverified_games: count(unverified),
+    }))
 }

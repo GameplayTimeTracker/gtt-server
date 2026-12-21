@@ -18,6 +18,7 @@
 //! | `GTT_MAX_BLOB_BYTES`                      | 4 GiB                 | The largest single blob (ADR 0061)         |
 //! | `GTT_MIN_FREE_BYTES`                      | 2 GiB                 | Free space below which uploads stop (0061) |
 //! | `GTT_TRASH_RETENTION_DAYS`                | `30`                  | Days in the trash before the purge (0062)  |
+//! | `GTT_SGDB_CACHE_MAX_BYTES`                | 2 GiB                 | The SGDB image cache's cap (ADR 0084)      |
 //!
 //! Rules:
 //! - An empty value counts as unset.
@@ -61,6 +62,9 @@ pub const DEFAULT_MIN_FREE_BYTES: u64 = 2 * GIB;
 pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
 /// The largest `GTT_TRASH_RETENTION_DAYS`: about 10 years.
 pub const MAX_TRASH_RETENTION_DAYS: u32 = 3650;
+pub const DEFAULT_SGDB_CACHE_MAX_BYTES: u64 = 2 * GIB;
+/// The smallest `GTT_SGDB_CACHE_MAX_BYTES`: 16 MiB.
+pub const MIN_SGDB_CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 const BIND: &str = "GTT_BIND";
 const DATABASE_URL: &str = "GTT_DATABASE_URL";
@@ -81,6 +85,7 @@ const DEFAULT_QUOTA: &str = "GTT_DEFAULT_QUOTA_BYTES";
 const MAX_BLOB: &str = "GTT_MAX_BLOB_BYTES";
 const MIN_FREE: &str = "GTT_MIN_FREE_BYTES";
 const TRASH_RETENTION_DAYS: &str = "GTT_TRASH_RETENTION_DAYS";
+const SGDB_CACHE_MAX: &str = "GTT_SGDB_CACHE_MAX_BYTES";
 /// The longest SGDB API key accepted, as on the desktop.
 pub const SGDB_API_KEY_MAX_CHARS: usize = 128;
 
@@ -126,6 +131,11 @@ pub struct Config {
     ///
     /// [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
     pub trash_retention_days: u32,
+    /// The SGDB image cache's cap in bytes: past it, the least recently used images are evicted down to 90 %
+    /// ([ADR 0084]).
+    ///
+    /// [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+    pub sgdb_cache_max_bytes: u64,
 }
 
 /// The first admin, from the environment.
@@ -293,6 +303,11 @@ impl Config {
             DEFAULT_TRASH_RETENTION_DAYS,
             1..=MAX_TRASH_RETENTION_DAYS,
         )?;
+        let sgdb_cache_max_bytes = source.number(
+            SGDB_CACHE_MAX,
+            DEFAULT_SGDB_CACHE_MAX_BYTES,
+            MIN_SGDB_CACHE_MAX_BYTES..=MAX_SAFE_BYTES,
+        )?;
 
         Ok(Self {
             bind,
@@ -309,6 +324,7 @@ impl Config {
             max_blob_bytes,
             min_free_bytes,
             trash_retention_days,
+            sgdb_cache_max_bytes,
         })
     }
 }
@@ -723,6 +739,7 @@ mod tests {
         assert_eq!(config.max_blob_bytes, 4 * 1024 * 1024 * 1024);
         assert_eq!(config.min_free_bytes, 2 * 1024 * 1024 * 1024);
         assert_eq!(config.trash_retention_days, 30);
+        assert_eq!(config.sgdb_cache_max_bytes, 2 * 1024 * 1024 * 1024);
 
         assert!(matches!(
             parse(&[]),
@@ -1013,8 +1030,10 @@ mod tests {
             (MAX_BLOB, "1048576"),
             (MIN_FREE, "0"),
             (TRASH_RETENTION_DAYS, "1"),
+            (SGDB_CACHE_MAX, "16777216"),
         ])
         .unwrap();
+        assert_eq!(config.sgdb_cache_max_bytes, 16 * 1024 * 1024);
         assert_eq!(config.default_quota_bytes, 0);
         assert_eq!(config.max_blob_bytes, 1024 * 1024);
         assert_eq!(config.min_free_bytes, 0);
@@ -1026,8 +1045,10 @@ mod tests {
             (MAX_BLOB, max),
             (MIN_FREE, max),
             (TRASH_RETENTION_DAYS, "3650"),
+            (SGDB_CACHE_MAX, max),
         ])
         .unwrap();
+        assert_eq!(config.sgdb_cache_max_bytes, MAX_SAFE_BYTES);
         assert_eq!(config.default_quota_bytes, MAX_SAFE_BYTES);
         assert_eq!(config.max_blob_bytes, MAX_SAFE_BYTES);
         assert_eq!(config.min_free_bytes, MAX_SAFE_BYTES);
@@ -1046,6 +1067,10 @@ mod tests {
             (TRASH_RETENTION_DAYS, "0"),
             (TRASH_RETENTION_DAYS, "3651"),
             (TRASH_RETENTION_DAYS, "thirty"),
+            (SGDB_CACHE_MAX, "16777215"),
+            (SGDB_CACHE_MAX, "0"),
+            (SGDB_CACHE_MAX, "9007199254740992"),
+            (SGDB_CACHE_MAX, "2GiB"),
         ] {
             let text = error_text(parse_db(&[(name, value)]));
             assert!(text.starts_with(name), "{name}={value}: {text}");

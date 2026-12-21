@@ -1,12 +1,21 @@
-//! The SteamGridDB proxy ([ADR 0046], [cloud.md § SteamGridDB proxy]): search and game lookup for users without a
-//! key of their own, and the catalog's check of an SGDB ID.
+//! The SteamGridDB proxy ([ADR 0046], [ADR 0084], [cloud.md § SteamGridDB proxy]): search, game lookup, the asset
+//! lists and the images of a game for users without a key of their own, and the catalog's check of an SGDB ID.
 //!
 //! - **On** when `GTT_SGDB_API_KEY` is set: `main` builds an [`SgdbClient`] with [`client`] and gives it to the state.
 //!   The upstream is any [`SgdbSource`], so the tests use a fake.
-//! - **Cache** in `sgdb_cache`: `search:<term>` (trimmed, NFKC, lower-cased) and `game:<id>`, for [`CACHE_TTL`]. "SGDB
-//!   does not know this ID" is cached as a not-found entry for [`NOT_FOUND_TTL`]. Upstream errors are not cached. The
-//!   cached JSON is already the answer's shape ([`SgdbGame`]). [`cleanup`] deletes old rows; the housekeeping runs it
-//!   daily.
+//! - **Cache** in `sgdb_cache`: `search:<term>` (trimmed, NFKC, lower-cased), `game:<id>` and
+//!   `assets:<id>:<icon|hero>`, for [`CACHE_TTL`]. "SGDB does not know this ID" is cached as a not-found entry for
+//!   [`NOT_FOUND_TTL`]. Upstream errors are not cached. The cached JSON of a search or a game is already the answer's
+//!   shape ([`SgdbGame`]); an asset list keeps each asset's ID, kind, size, format, score and URL ([`CachedAsset`]),
+//!   and only PNG, JPEG and WebP assets. The URL never leaves the server. [`cleanup`] deletes old rows; the
+//!   housekeeping runs it daily.
+//! - **Images** ([`SgdbProxy::image`], [`SgdbProxy::best_image`]) are found by asset ID in the server's own cached
+//!   lists, never by a URL from a request, and are cached on the data volume ([`crate::sgdb_images`]). A miss is
+//!   fetched through single-flight per asset ID and the upstream limit; the `sgdb` client checks the host allowlist,
+//!   the `Content-Type`, the magic number and the 10 MiB cap, and the proxy keeps only PNG, JPEG and WebP by the
+//!   format found in the bytes. The bytes are served as fetched ([ADR 0081]).
+//! - **The per-user limit** of the asset and image routes is spent only by a request that misses the cache, once per
+//!   request ([`Charge`]); search and game lookup spend it on every request (in the routes).
 //! - **Single-flight.** Concurrent misses of one key share one upstream request: the first one runs it, the others
 //!   wait for its result ([`Flights`]). The one that runs it reads the cache once more first, so a request that missed
 //!   just before another one stored the row costs no upstream request either.
@@ -16,26 +25,38 @@
 //! - **Errors**: a failed upstream request is `502 sgdb.upstream_failed`; SGDB's own `429` is `503 sgdb.busy`.
 //!
 //! The per-user limit (30 a minute, burst 10) is in [`crate::auth::limits`]; the routes are in [`crate::api::sgdb`].
-//! [`SgdbProxy::lookup_game`] is the entry point for the catalog.
+//! [`SgdbProxy::lookup_game`] is the entry point for the catalog. The proxy counts its upstream requests, failures
+//! and refusals since the start of this replica ([`SgdbProxy::counters`]) for the admin's status.
 //!
 //! [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+//! [ADR 0081]: ../../../docs/decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md
+//! [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
 //! [cloud.md § SteamGridDB proxy]: ../../../docs/architecture/cloud.md#steamgriddb-proxy
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard},
+    io,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
-use protocol::{MAX_SGDB_ID, SgdbGame};
+use bytes::Bytes;
+use protocol::{MAX_SGDB_ID, SgdbAsset, SgdbAssetKind, SgdbGame};
 use serde::{Deserialize, Serialize};
-use sgdb::{ApiKey, Game, SgdbClient, SgdbError, SgdbSource};
+use sgdb::{ApiKey, Asset, AssetKind, Game, ImageFormat, SgdbClient, SgdbError, SgdbSource};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::{sync::OnceCell, time::Instant};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
-use crate::error::ApiError;
+use crate::{
+    error::ApiError,
+    sgdb_images::{self, ImageCache},
+};
 
 /// How long a cached answer is served.
 pub const CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -75,6 +96,10 @@ pub enum ProxyError {
     InvalidInput,
     /// The cache could not be read or written. The text is for the log.
     Database(Arc<sqlx::Error>),
+    /// An image file could not be written or read.
+    Storage(Arc<io::Error>),
+    /// The user's SGDB limit is spent ([`Charge`]).
+    RateLimited { retry_after_secs: u64 },
 }
 
 impl From<sqlx::Error> for ProxyError {
@@ -97,6 +122,12 @@ impl From<ProxyError> for ApiError {
             ProxyError::Database(error) => {
                 ApiError::internal(anyhow::anyhow!("the SGDB cache failed: {error}"))
             }
+            ProxyError::Storage(error) => {
+                ApiError::internal(anyhow::anyhow!("the SGDB image cache failed: {error}"))
+            }
+            ProxyError::RateLimited { retry_after_secs } => {
+                ApiError::RateLimited { retry_after_secs }
+            }
         }
     }
 }
@@ -115,13 +146,215 @@ pub enum GameLookup {
     Unavailable,
 }
 
-/// What `sgdb_cache.response` holds: `{"search": […]}`, `{"game": {…}}` or the string `"not_found"`.
+/// What `sgdb_cache.response` holds: `{"search": […]}`, `{"game": {…}}`, `{"assets": […]}` or the string
+/// `"not_found"`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Cached {
     Search(Vec<SgdbGame>),
     Game(SgdbGame),
+    Assets(Vec<CachedAsset>),
     NotFound,
+}
+
+/// The image formats that the proxy keeps and serves ([ADR 0081]): an ICO icon is left out.
+///
+/// [ADR 0081]: ../../../docs/decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StoredFormat {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl StoredFormat {
+    /// PNG, JPEG or WebP; `None` for ICO.
+    pub fn from_sgdb(format: ImageFormat) -> Option<Self> {
+        match format {
+            ImageFormat::Png => Some(Self::Png),
+            ImageFormat::Jpeg => Some(Self::Jpeg),
+            ImageFormat::Webp => Some(Self::Webp),
+            ImageFormat::Ico => None,
+        }
+    }
+
+    fn to_sgdb(self) -> ImageFormat {
+        match self {
+            Self::Png => ImageFormat::Png,
+            Self::Jpeg => ImageFormat::Jpeg,
+            Self::Webp => ImageFormat::Webp,
+        }
+    }
+
+    /// The `format` column of `sgdb_images`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+        }
+    }
+
+    /// Parses [`StoredFormat::as_str`]'s output.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "png" => Some(Self::Png),
+            "jpeg" => Some(Self::Jpeg),
+            "webp" => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    /// The exact `Content-Type`.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+fn to_sgdb_kind(kind: SgdbAssetKind) -> AssetKind {
+    match kind {
+        SgdbAssetKind::Icon => AssetKind::Icon,
+        SgdbAssetKind::Hero => AssetKind::Hero,
+    }
+}
+
+/// One asset of a cached list. The URL stays on the server: [`CachedAsset::to_protocol`] leaves it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedAsset {
+    pub id: u64,
+    pub kind: SgdbAssetKind,
+    pub width: u32,
+    pub height: u32,
+    pub format: StoredFormat,
+    pub score: i64,
+    pub url: String,
+}
+
+impl CachedAsset {
+    /// The asset as listed, or `None` for an ICO or an ID out of range.
+    fn from_sgdb(asset: Asset, kind: SgdbAssetKind) -> Option<Self> {
+        if asset.id == 0 || asset.id > MAX_SGDB_ID {
+            return None;
+        }
+        Some(Self {
+            id: asset.id,
+            kind,
+            width: asset.width,
+            height: asset.height,
+            format: StoredFormat::from_sgdb(asset.format)?,
+            score: asset.score,
+            url: asset.url,
+        })
+    }
+
+    /// The asset for the `sgdb` crate: its pickers and its download.
+    fn to_sgdb(&self, game_id: u64) -> Asset {
+        Asset {
+            id: self.id,
+            game_id,
+            kind: to_sgdb_kind(self.kind),
+            width: self.width,
+            height: self.height,
+            format: self.format.to_sgdb(),
+            score: self.score,
+            url: self.url.clone(),
+        }
+    }
+
+    /// The answer's shape, without the URL.
+    pub fn to_protocol(&self) -> SgdbAsset {
+        SgdbAsset {
+            id: self.id,
+            kind: self.kind,
+            width: self.width,
+            height: self.height,
+            mime: self.format.mime().to_owned(),
+        }
+    }
+}
+
+/// An image to serve: the bytes as fetched and the format found in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub format: StoredFormat,
+    pub bytes: Bytes,
+}
+
+/// The per-user limit of a request to the asset and image routes ([ADR 0082]): spent once, and only when the
+/// request misses the cache. A request that finds everything cached costs nothing.
+///
+/// [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+pub struct Charge<'a> {
+    check: Box<dyn Fn() -> Result<(), ApiError> + Send + Sync + 'a>,
+    spent: AtomicBool,
+}
+
+impl<'a> Charge<'a> {
+    /// A charge that runs `check` (the user's limit) on the first miss.
+    pub fn new(check: impl Fn() -> Result<(), ApiError> + Send + Sync + 'a) -> Self {
+        Self {
+            check: Box::new(check),
+            spent: AtomicBool::new(false),
+        }
+    }
+
+    /// A charge that never refuses, for callers without a user.
+    pub fn free() -> Self {
+        Self::new(|| Ok(()))
+    }
+
+    /// Spends the limit, unless this request did already.
+    fn spend(&self) -> Result<(), ProxyError> {
+        if self.spent.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        (self.check)().map_err(|error| match error {
+            ApiError::RateLimited { retry_after_secs } => {
+                ProxyError::RateLimited { retry_after_secs }
+            }
+            other => {
+                tracing::error!(?other, "the SGDB limit check failed");
+                ProxyError::RateLimited {
+                    retry_after_secs: 1,
+                }
+            }
+        })
+    }
+}
+
+/// This replica's upstream counters since its start ([ADR 0084]): what the admin's status shows.
+///
+/// [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Requests sent to SGDB: searches, lookups, lists and downloads.
+    pub upstream_requests: u64,
+    /// Those that failed: no answer, an error status, SGDB's own `429`, or a body that is not allowed. "SGDB does not
+    /// know this game" is an answer, not a failure.
+    pub upstream_failures: u64,
+    /// Requests refused with `503 sgdb.busy` because the global upstream limit was full.
+    pub busy_refusals: u64,
+    pub last_failure_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Default)]
+struct Stats {
+    requests: AtomicU64,
+    failures: AtomicU64,
+    busy: AtomicU64,
+    last_failure: Mutex<Option<OffsetDateTime>>,
+}
+
+impl Stats {
+    fn failed(&self) {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        *lock(&self.last_failure) = Some(OffsetDateTime::now_utc());
+    }
 }
 
 /// The global upstream limit: a reservation clock. Each upstream request takes the next free slot; slots are
@@ -171,18 +404,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-type Flight = Arc<OnceCell<Result<Cached, ProxyError>>>;
+type Flight<T> = Arc<OnceCell<Result<T, ProxyError>>>;
 
 /// The upstream requests in flight, by cache key.
-#[derive(Debug, Default)]
-struct Flights(Mutex<HashMap<String, Flight>>);
+#[derive(Debug)]
+struct Flights<T>(Mutex<HashMap<String, Flight<T>>>);
 
-impl Flights {
+impl<T> Default for Flights<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Clone> Flights<T> {
     /// Runs `fetch` once for every concurrent caller with the same key; all of them get its result. If the caller
     /// that runs it is dropped, the next waiter runs it.
-    async fn run<F>(&self, key: &str, fetch: impl FnOnce() -> F) -> Result<Cached, ProxyError>
+    async fn run<F>(&self, key: &str, fetch: impl FnOnce() -> F) -> Result<T, ProxyError>
     where
-        F: Future<Output = Result<Cached, ProxyError>>,
+        F: Future<Output = Result<T, ProxyError>>,
     {
         let flight = lock(&self.0)
             .entry(key.to_owned())
@@ -201,12 +440,16 @@ impl Flights {
     }
 }
 
-/// The proxy: the upstream, the cache, the flights and the upstream limit. One per replica.
+/// The proxy: the upstream, the cache, the image cache, the flights, the upstream limit and the counters. One per
+/// replica.
 pub struct SgdbProxy {
     upstream: Arc<dyn SgdbSource>,
     db: PgPool,
-    flights: Flights,
+    images: ImageCache,
+    flights: Flights<Cached>,
+    image_flights: Flights<Image>,
     gate: UpstreamGate,
+    stats: Stats,
 }
 
 impl std::fmt::Debug for SgdbProxy {
@@ -218,21 +461,40 @@ impl std::fmt::Debug for SgdbProxy {
 }
 
 impl SgdbProxy {
-    pub fn new(db: PgPool, upstream: Arc<dyn SgdbSource>) -> Self {
+    pub fn new(db: PgPool, upstream: Arc<dyn SgdbSource>, images: ImageCache) -> Self {
         Self::with_gate(
             db,
             upstream,
+            images,
             UpstreamGate::new(UPSTREAM_INTERVAL, MAX_UPSTREAM_WAIT),
         )
     }
 
     /// The proxy with another upstream limit, for tests.
-    pub fn with_gate(db: PgPool, upstream: Arc<dyn SgdbSource>, gate: UpstreamGate) -> Self {
+    pub fn with_gate(
+        db: PgPool,
+        upstream: Arc<dyn SgdbSource>,
+        images: ImageCache,
+        gate: UpstreamGate,
+    ) -> Self {
         Self {
             upstream,
             db,
+            images,
             flights: Flights::default(),
+            image_flights: Flights::default(),
             gate,
+            stats: Stats::default(),
+        }
+    }
+
+    /// This replica's upstream counters since its start.
+    pub fn counters(&self) -> Counters {
+        Counters {
+            upstream_requests: self.stats.requests.load(Ordering::Relaxed),
+            upstream_failures: self.stats.failures.load(Ordering::Relaxed),
+            busy_refusals: self.stats.busy.load(Ordering::Relaxed),
+            last_failure_at: *lock(&self.stats.last_failure),
         }
     }
 
@@ -241,7 +503,7 @@ impl SgdbProxy {
         let term = normalize_term(term);
         let key = format!("search:{term}");
         match self
-            .cached_or_fetch(&key, || async {
+            .cached_or_fetch(&key, None, || async {
                 Ok(Cached::Search(
                     self.upstream
                         .search(&term)
@@ -266,7 +528,7 @@ impl SgdbProxy {
         }
         let key = format!("game:{id}");
         let found = self
-            .cached_or_fetch(&key, || async {
+            .cached_or_fetch(&key, None, || async {
                 match self.upstream.game(id).await {
                     Ok(game) => Ok(to_protocol(game).map_or(Cached::NotFound, Cached::Game)),
                     Err(SgdbError::NotFound) => Ok(Cached::NotFound),
@@ -295,9 +557,12 @@ impl SgdbProxy {
         }
     }
 
+    /// The cached answer of `key`, or `fetch`'s through single-flight and the upstream limit. A miss spends
+    /// `charge` first, when there is one.
     async fn cached_or_fetch<F>(
         &self,
         key: &str,
+        charge: Option<&Charge<'_>>,
         fetch: impl FnOnce() -> F,
     ) -> Result<Cached, ProxyError>
     where
@@ -306,17 +571,351 @@ impl SgdbProxy {
         if let Some(cached) = self.read_cache(key).await? {
             return Ok(cached);
         }
+        if let Some(charge) = charge {
+            charge.spend()?;
+        }
         self.flights
             .run(key, || async {
                 if let Some(cached) = self.read_cache(key).await? {
                     return Ok(cached);
                 }
-                self.gate.acquire().await?;
-                let fresh = fetch().await?;
+                let fresh = self.upstream_call(fetch).await?;
                 self.write_cache(key, &fresh).await?;
                 Ok(fresh)
             })
             .await
+    }
+
+    /// One upstream request: a turn of the upstream limit, then `call`, counted.
+    async fn upstream_call<T, F>(&self, call: impl FnOnce() -> F) -> Result<T, ProxyError>
+    where
+        F: Future<Output = Result<T, ProxyError>>,
+    {
+        if let Err(error) = self.gate.acquire().await {
+            self.stats.busy.fetch_add(1, Ordering::Relaxed);
+            return Err(error);
+        }
+        self.stats.requests.fetch_add(1, Ordering::Relaxed);
+        let result = call().await;
+        if result.is_err() {
+            self.stats.failed();
+        }
+        result
+    }
+
+    /// The PNG, JPEG and WebP assets of one kind of an SGDB game, in SGDB's order. An ID of 0 or above
+    /// [`MAX_SGDB_ID`], or a game that SGDB does not know, is [`ProxyError::NotFound`].
+    pub async fn assets(
+        &self,
+        sgdb_id: u64,
+        kind: SgdbAssetKind,
+        charge: &Charge<'_>,
+    ) -> Result<Vec<CachedAsset>, ProxyError> {
+        if sgdb_id == 0 || sgdb_id > MAX_SGDB_ID {
+            return Err(ProxyError::NotFound);
+        }
+        let key = format!("assets:{sgdb_id}:{}", kind.as_str());
+        let found = self
+            .cached_or_fetch(&key, Some(charge), || async {
+                match self.upstream.assets(sgdb_id, to_sgdb_kind(kind)).await {
+                    Ok(assets) => Ok(Cached::Assets(
+                        assets
+                            .into_iter()
+                            .filter(|asset| asset.kind == to_sgdb_kind(kind))
+                            .filter_map(|asset| CachedAsset::from_sgdb(asset, kind))
+                            .collect(),
+                    )),
+                    Err(SgdbError::NotFound) => Ok(Cached::NotFound),
+                    Err(error) => Err(upstream_error(error)),
+                }
+            })
+            .await?;
+        match found {
+            Cached::Assets(assets) => Ok(assets),
+            Cached::NotFound => Err(ProxyError::NotFound),
+            other => Err(unexpected(&key, &other)),
+        }
+    }
+
+    /// The image of an asset of an SGDB game. The asset is found in the game's cached lists, icons first, then heroes
+    /// (a list that is not cached is fetched); an asset in neither is [`ProxyError::NotFound`], without a download.
+    pub async fn image(
+        &self,
+        sgdb_id: u64,
+        asset_id: u64,
+        charge: &Charge<'_>,
+    ) -> Result<Image, ProxyError> {
+        if sgdb_id == 0 || sgdb_id > MAX_SGDB_ID || asset_id == 0 || asset_id > MAX_SGDB_ID {
+            return Err(ProxyError::NotFound);
+        }
+        if let Some(hit) = self.cached_image(sgdb_id, asset_id).await? {
+            return Ok(hit);
+        }
+        let mut found = None;
+        for kind in [SgdbAssetKind::Icon, SgdbAssetKind::Hero] {
+            found = self
+                .assets(sgdb_id, kind, charge)
+                .await?
+                .into_iter()
+                .find(|asset| asset.id == asset_id);
+            if found.is_some() {
+                break;
+            }
+        }
+        let asset = found.ok_or(ProxyError::NotFound)?;
+        self.fetch_image(sgdb_id, &asset, charge).await
+    }
+
+    /// The best image of a kind of an SGDB game ([`sgdb::best_icon`], [`sgdb::best_hero`]); a game without an asset of
+    /// the kind is [`ProxyError::NotFound`].
+    pub async fn best_image(
+        &self,
+        sgdb_id: u64,
+        kind: SgdbAssetKind,
+        charge: &Charge<'_>,
+    ) -> Result<Image, ProxyError> {
+        let assets = self.assets(sgdb_id, kind, charge).await?;
+        let listed: Vec<Asset> = assets.iter().map(|asset| asset.to_sgdb(sgdb_id)).collect();
+        let best = match kind {
+            SgdbAssetKind::Icon => sgdb::best_icon(&listed),
+            SgdbAssetKind::Hero => sgdb::best_hero(&listed),
+        }
+        .ok_or(ProxyError::NotFound)?;
+        let asset = assets
+            .iter()
+            .find(|asset| asset.id == best.id)
+            .ok_or(ProxyError::NotFound)?;
+        if let Some(hit) = self.cached_image(sgdb_id, asset.id).await? {
+            return Ok(hit);
+        }
+        self.fetch_image(sgdb_id, asset, charge).await
+    }
+
+    /// The cached image of an asset of this game, if its row is within the TTL and its file is whole. Sets
+    /// `last_used_at` when it is more than [`sgdb_images::TOUCH_AFTER`] old. A row whose file is missing or of
+    /// another size is deleted, so the miss that follows can store the image again.
+    async fn cached_image(&self, sgdb_id: u64, asset_id: u64) -> Result<Option<Image>, ProxyError> {
+        let row: Option<(String, i64, Uuid, bool)> = sqlx::query_as(
+            "SELECT format, size_bytes, storage_key, last_used_at < now() - make_interval(secs => $4)
+             FROM sgdb_images
+             WHERE asset_id = $1 AND sgdb_game_id = $2 AND fetched_at > now() - make_interval(secs => $3)",
+        )
+        .bind(db_id(asset_id))
+        .bind(db_id(sgdb_id))
+        .bind(CACHE_TTL.as_secs_f64())
+        .bind(sgdb_images::TOUCH_AFTER.as_secs_f64())
+        .fetch_optional(&self.db)
+        .await?;
+        let Some((format, size, storage_key, touch)) = row else {
+            return Ok(None);
+        };
+        let Some(format) = StoredFormat::parse(&format) else {
+            return Ok(None);
+        };
+        let size = u64::try_from(size).unwrap_or(0);
+        let bytes = match self.images.files.read(storage_key, size).await {
+            Ok(bytes) => bytes,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                tracing::warn!(
+                    asset_id,
+                    %storage_key,
+                    error = format!("{error:#}"),
+                    "an SGDB image file is missing or damaged; fetching it again"
+                );
+                sqlx::query("DELETE FROM sgdb_images WHERE asset_id = $1 AND storage_key = $2")
+                    .bind(db_id(asset_id))
+                    .bind(storage_key)
+                    .execute(&self.db)
+                    .await?;
+                return Ok(None);
+            }
+            Err(error) => return Err(ProxyError::Storage(Arc::new(error))),
+        };
+        if touch {
+            sqlx::query(
+                "UPDATE sgdb_images SET last_used_at = now()
+                 WHERE asset_id = $1 AND last_used_at < now() - make_interval(secs => $2)",
+            )
+            .bind(db_id(asset_id))
+            .bind(sgdb_images::TOUCH_AFTER.as_secs_f64())
+            .execute(&self.db)
+            .await?;
+        }
+        Ok(Some(Image { format, bytes }))
+    }
+
+    /// A miss: spends `charge`, then fetches the image through single-flight per asset ID and the upstream limit,
+    /// stores it and evicts when the cache is over its cap.
+    async fn fetch_image(
+        &self,
+        sgdb_id: u64,
+        asset: &CachedAsset,
+        charge: &Charge<'_>,
+    ) -> Result<Image, ProxyError> {
+        charge.spend()?;
+        self.image_flights
+            .run(&format!("image:{}", asset.id), || async {
+                if let Some(hit) = self.cached_image(sgdb_id, asset.id).await? {
+                    return Ok(hit);
+                }
+                let listed = asset.to_sgdb(sgdb_id);
+                let image = self
+                    .upstream_call(|| async {
+                        let downloaded = self
+                            .upstream
+                            .download(&listed)
+                            .await
+                            .map_err(upstream_error)?;
+                        let Some(format) = StoredFormat::from_sgdb(downloaded.format) else {
+                            tracing::warn!(
+                                asset_id = asset.id,
+                                "SGDB sent an ICO image; it is not served"
+                            );
+                            return Err(ProxyError::Upstream);
+                        };
+                        if downloaded.bytes.len() as u64 > sgdb_images::MAX_IMAGE_BYTES {
+                            return Err(ProxyError::Upstream);
+                        }
+                        Ok(Image {
+                            format,
+                            bytes: Bytes::from(downloaded.bytes),
+                        })
+                    })
+                    .await?;
+                if self.store_image(sgdb_id, asset, &image).await? {
+                    self.evict_if_full().await;
+                }
+                Ok(image)
+            })
+            .await
+    }
+
+    /// Writes the file and its row. A fresh row that another replica inserted first wins, and the new file is
+    /// deleted; a row past the TTL is replaced, and its old file deleted after the commit. `true` when this call's
+    /// row went in.
+    async fn store_image(
+        &self,
+        sgdb_id: u64,
+        asset: &CachedAsset,
+        image: &Image,
+    ) -> Result<bool, ProxyError> {
+        let files = &self.images.files;
+        let storage_key = files
+            .write(image.bytes.clone())
+            .await
+            .map_err(|error| ProxyError::Storage(Arc::new(error)))?;
+        let stored = self.insert_row(sgdb_id, asset, image, storage_key).await;
+        match stored {
+            Ok(Stored::Inserted { replaced }) => {
+                if let Some(old) = replaced {
+                    files.delete_all(&[old]).await;
+                }
+                Ok(true)
+            }
+            Ok(Stored::Lost) => {
+                files.delete_all(&[storage_key]).await;
+                Ok(false)
+            }
+            Err(error) => {
+                files.delete_all(&[storage_key]).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn insert_row(
+        &self,
+        sgdb_id: u64,
+        asset: &CachedAsset,
+        image: &Image,
+        storage_key: Uuid,
+    ) -> Result<Stored, sqlx::Error> {
+        let mut tx = self.db.begin().await?;
+        let existing: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT storage_key, fetched_at > now() - make_interval(secs => $2)
+             FROM sgdb_images WHERE asset_id = $1 FOR UPDATE",
+        )
+        .bind(db_id(asset.id))
+        .bind(CACHE_TTL.as_secs_f64())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let size = i64::try_from(image.bytes.len()).unwrap_or(i64::MAX);
+        let stored = match existing {
+            Some((_, true)) => Stored::Lost,
+            Some((old, false)) => {
+                sqlx::query(
+                    "UPDATE sgdb_images SET sgdb_game_id = $2, kind = $3, format = $4, size_bytes = $5,
+                            storage_key = $6, fetched_at = now(), last_used_at = now()
+                     WHERE asset_id = $1",
+                )
+                .bind(db_id(asset.id))
+                .bind(db_id(sgdb_id))
+                .bind(asset.kind.as_str())
+                .bind(image.format.as_str())
+                .bind(size)
+                .bind(storage_key)
+                .execute(&mut *tx)
+                .await?;
+                Stored::Inserted {
+                    replaced: Some(old),
+                }
+            }
+            None => {
+                let inserted = sqlx::query(
+                    "INSERT INTO sgdb_images
+                         (asset_id, sgdb_game_id, kind, format, size_bytes, storage_key, fetched_at, last_used_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, now(), now())
+                     ON CONFLICT (asset_id) DO NOTHING",
+                )
+                .bind(db_id(asset.id))
+                .bind(db_id(sgdb_id))
+                .bind(asset.kind.as_str())
+                .bind(image.format.as_str())
+                .bind(size)
+                .bind(storage_key)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if inserted == 1 {
+                    Stored::Inserted { replaced: None }
+                } else {
+                    Stored::Lost
+                }
+            }
+        };
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    /// Evicts when the total is over the cap. A failure is logged: the hourly job tries again.
+    async fn evict_if_full(&self) {
+        let over = match sgdb_images::total_bytes(&self.db).await {
+            Ok(total) => total > self.images.cap_bytes,
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "cannot sum the SGDB image cache"
+                );
+                return;
+            }
+        };
+        if over {
+            match sgdb_images::evict(&self.db, &self.images).await {
+                Ok(report) => tracing::info!(
+                    rows = report.rows,
+                    bytes = report.bytes,
+                    "evicted SGDB images"
+                ),
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "cannot evict SGDB images");
+                }
+            }
+        }
     }
 
     async fn read_cache(&self, key: &str) -> Result<Option<Cached>, ProxyError> {
@@ -348,6 +947,19 @@ impl SgdbProxy {
         .await?;
         Ok(())
     }
+}
+
+/// What [`SgdbProxy::insert_row`] did.
+enum Stored {
+    /// This call's row went in; `replaced` is the storage key of the row past the TTL that it replaced.
+    Inserted { replaced: Option<Uuid> },
+    /// A fresh row was there first.
+    Lost,
+}
+
+/// An SGDB ID for a `bigint` column. IDs are checked to be at most [`MAX_SGDB_ID`] first.
+fn db_id(id: u64) -> i64 {
+    i64::try_from(id).unwrap_or(i64::MAX)
 }
 
 /// The cache key form of a term: trimmed, NFKC, lower-cased.

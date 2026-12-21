@@ -1034,6 +1034,62 @@ export type SgdbAssets = {
 	assets: SgdbAsset[],
 };
 
+/**
+ *  The rows of `sgdb_cache`, also those past their TTL that the daily cleanup has not deleted yet. A "SGDB does not
+ *  know this ID" row counts as `not_found` only.
+ */
+export type SgdbCacheRows = {
+	search: number,
+	game: number,
+	assets: number,
+	not_found: number,
+};
+
+/**  The image cache on the data volume. */
+export type SgdbImageCacheStatus = {
+	files: number,
+	bytes: number,
+	/**  `GTT_SGDB_CACHE_MAX_BYTES`. */
+	cap_bytes: number,
+	/**  The least recently used image's last use; `null` when the cache is empty. */
+	oldest_used_at: string | null,
+};
+
+/**  One replica's upstream counters since its start. All zero and `null` without a key. */
+export type SgdbReplicaCounters = {
+	/**  Requests sent to SGDB. */
+	upstream_requests: number,
+	/**  Requests that failed (no answer, an error, SGDB's own rate limit, a body that is not allowed). */
+	upstream_failures: number,
+	/**  Requests refused with `503 sgdb.busy` because the global upstream limit was full. */
+	busy_refusals: number,
+	last_failure_at: string | null,
+};
+
+/**
+ *  `GET /api/v1/admin/sgdb` (`server.settings`): the SGDB proxy's status ([ADR 0084]). Local to the server: no
+ *  desktop reads it.
+ * 
+ *  [ADR 0084]: ../../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+ */
+export type SgdbStatus = {
+	/**  Whether the server has `GTT_SGDB_API_KEY`: the proxy is on. */
+	key_set: boolean,
+	/**  The rows of the answer cache, by kind. */
+	cache: SgdbCacheRows,
+	images: SgdbImageCacheStatus,
+	/**
+	 *  This replica's counters since its start. With several replicas each one has its own ([ADR 0053]).
+	 * 
+	 *  [ADR 0053]: ../../../../docs/decisions/0053-several-replicas-with-limits-per-replica.md
+	 */
+	replica: SgdbReplicaCounters,
+	/**  Catalog games that are not merged, with `verified_at` set. */
+	verified_games: number,
+	/**  Catalog games that are not merged and wait for the verifier. */
+	unverified_games: number,
+};
+
 /**  One snapshot, without its files: in lists, the trash, and the commit and undelete answers. */
 export type Snapshot = {
 	id: string,

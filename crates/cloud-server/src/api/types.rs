@@ -351,6 +351,76 @@ pub struct SaveUnlock {
     pub expires_at: OffsetDateTime,
 }
 
+/// `GET /api/v1/admin/sgdb` (`server.settings`): the SGDB proxy's status ([ADR 0084]). Local to the server: no
+/// desktop reads it.
+///
+/// [ADR 0084]: ../../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SgdbStatus {
+    /// Whether the server has `GTT_SGDB_API_KEY`: the proxy is on.
+    pub key_set: bool,
+    /// The rows of the answer cache, by kind.
+    pub cache: SgdbCacheRows,
+    pub images: SgdbImageCacheStatus,
+    /// This replica's counters since its start. With several replicas each one has its own ([ADR 0053]).
+    ///
+    /// [ADR 0053]: ../../../../docs/decisions/0053-several-replicas-with-limits-per-replica.md
+    pub replica: SgdbReplicaCounters,
+    /// Catalog games that are not merged, with `verified_at` set.
+    #[specta(type = u32)]
+    pub verified_games: u64,
+    /// Catalog games that are not merged and wait for the verifier.
+    #[specta(type = u32)]
+    pub unverified_games: u64,
+}
+
+/// The rows of `sgdb_cache`, also those past their TTL that the daily cleanup has not deleted yet. A "SGDB does not
+/// know this ID" row counts as `not_found` only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct SgdbCacheRows {
+    #[specta(type = u32)]
+    pub search: u64,
+    #[specta(type = u32)]
+    pub game: u64,
+    #[specta(type = u32)]
+    pub assets: u64,
+    #[specta(type = u32)]
+    pub not_found: u64,
+}
+
+/// The image cache on the data volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SgdbImageCacheStatus {
+    #[specta(type = u32)]
+    pub files: u64,
+    #[specta(type = u32)]
+    pub bytes: u64,
+    /// `GTT_SGDB_CACHE_MAX_BYTES`.
+    #[specta(type = u32)]
+    pub cap_bytes: u64,
+    /// The least recently used image's last use; `null` when the cache is empty.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub oldest_used_at: Option<OffsetDateTime>,
+}
+
+/// One replica's upstream counters since its start. All zero and `null` without a key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SgdbReplicaCounters {
+    /// Requests sent to SGDB.
+    #[specta(type = u32)]
+    pub upstream_requests: u64,
+    /// Requests that failed (no answer, an error, SGDB's own rate limit, a body that is not allowed).
+    #[specta(type = u32)]
+    pub upstream_failures: u64,
+    /// Requests refused with `503 sgdb.busy` because the global upstream limit was full.
+    #[specta(type = u32)]
+    pub busy_refusals: u64,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[specta(type = Option<String>)]
+    pub last_failure_at: Option<OffsetDateTime>,
+}
+
 /// Makes a missing field an error, where a plain `Option` would read it as `null` (unlimited).
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where

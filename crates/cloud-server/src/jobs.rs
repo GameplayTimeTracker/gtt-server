@@ -25,6 +25,7 @@
 //! | `PREFIX + 5` | [`ORPHAN_SWEEP`]                          |
 //! | `PREFIX + 6` | [`PRESENCE_STALE`]                        |
 //! | `PREFIX + 7` | [`USER_PURGE`]                            |
+//! | `PREFIX + 8` | [`SGDB_IMAGE_EVICTION`] (a transaction-level lock, see there) |
 //!
 //! [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
 
@@ -109,6 +110,18 @@ pub const USER_PURGE: Job = Job {
     lock_key: LOCK_KEY_PREFIX + 7,
     interval: HOUR,
     first_delay: MINUTE.saturating_mul(10),
+};
+
+/// The SGDB image eviction ([`crate::sgdb_images::evict`], [ADR 0084]): every hour, the first about 5 minutes after
+/// the start. Its key is a transaction-level lock that every eviction takes, also the one after an insert, so the job
+/// does not run under [`run_once`] ([`crate::sgdb_images::spawn_eviction`]).
+///
+/// [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+pub const SGDB_IMAGE_EVICTION: Job = Job {
+    name: "SGDB image eviction",
+    lock_key: LOCK_KEY_PREFIX + 8,
+    interval: HOUR,
+    first_delay: MINUTE.saturating_mul(5),
 };
 
 /// Runs `work` once under the job's advisory lock. `Ok(None)` when another holder had the lock and `work` did not
@@ -199,6 +212,7 @@ mod tests {
             ORPHAN_SWEEP,
             PRESENCE_STALE,
             USER_PURGE,
+            SGDB_IMAGE_EVICTION,
         ];
         for (number, job) in (1..).zip(jobs) {
             assert_eq!(job.lock_key, LOCK_KEY_PREFIX + number, "{}", job.name);

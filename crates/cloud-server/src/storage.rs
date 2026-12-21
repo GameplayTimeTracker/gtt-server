@@ -135,9 +135,9 @@ pub trait BlobStore: Send + Sync + 'static {
 #[derive(Debug, Error)]
 #[error("GTT_DATA_DIR: cannot {step} {}: {source}", path.display())]
 pub struct OpenError {
-    step: &'static str,
-    path: PathBuf,
-    source: io::Error,
+    pub(crate) step: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) source: io::Error,
 }
 
 /// A [`BlobStore`] on a local (or local-like, shared) file system. Cheap to clone.
@@ -157,10 +157,10 @@ struct Root {
 }
 
 /// The name prefix of the startup probe file.
-const PROBE_PREFIX: &str = ".probe-";
+pub(crate) const PROBE_PREFIX: &str = ".probe-";
 
-const FILE_MODE: u32 = 0o600;
-const DIR_MODE: u32 = 0o700;
+pub(crate) const FILE_MODE: u32 = 0o600;
+pub(crate) const DIR_MODE: u32 = 0o700;
 
 impl LocalBlobStore {
     /// The startup check ([ADR 0061]): `data_dir` must be an existing folder. Creates `blobs/` and `tmp/uploads/`
@@ -308,12 +308,12 @@ impl LocalBlobStore {
 }
 
 /// The shard folder of a storage key: its first two hex digits.
-fn shard(storage_key: Uuid) -> String {
+pub(crate) fn shard(storage_key: Uuid) -> String {
     storage_key.simple().to_string()[..2].to_owned()
 }
 
 /// Creates a new file with mode `0600`; one that exists is an error.
-fn new_file(path: &Path) -> io::Result<File> {
+pub(crate) fn new_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -322,12 +322,12 @@ fn new_file(path: &Path) -> io::Result<File> {
 }
 
 /// `fsync` of a folder, so a rename or a new entry in it survives a crash.
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 /// Deletes the startup probe files and folders in `dir`.
-fn remove_probes(dir: &Path) -> io::Result<()> {
+pub(crate) fn remove_probes(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry
@@ -346,7 +346,7 @@ fn remove_probes(dir: &Path) -> io::Result<()> {
 }
 
 /// `true` when the file was there.
-fn remove_if_present(path: &Path) -> io::Result<bool> {
+pub(crate) fn remove_if_present(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -356,7 +356,7 @@ fn remove_if_present(path: &Path) -> io::Result<bool> {
 
 /// The regular files of `dir` whose name is a UUID (in its hyphenated form, as the store writes it), with their
 /// modification times. `accept` can refuse an ID.
-fn list_files(dir: &Path, accept: impl Fn(Uuid) -> bool) -> io::Result<Vec<StoredFile>> {
+pub(crate) fn list_files(dir: &Path, accept: impl Fn(Uuid) -> bool) -> io::Result<Vec<StoredFile>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;

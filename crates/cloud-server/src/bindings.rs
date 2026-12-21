@@ -41,7 +41,8 @@ use crate::{
         CreateInviteRequest, CreateUserRequest, CreatedInvite, DeleteMeRequest, InviteInfo,
         InviteStatus, LoginRequest, PasswordResetRequest, RegisterRequest, RegistrationSettings,
         RoleInfo, SaveUnlock, SaveUnlockRequest, SessionInfo, SetQuotaRequest, SetRolesRequest,
-        SetupRequest, UpdateMeRequest, UpdateUserRequest, User, UserRef, UserStorage,
+        SetupRequest, SgdbCacheRows, SgdbImageCacheStatus, SgdbReplicaCounters, SgdbStatus,
+        UpdateMeRequest, UpdateUserRequest, User, UserRef, UserStorage,
     },
     error::{ErrorBody, ErrorCode, FieldError},
 };
@@ -162,6 +163,11 @@ fn types() -> Types {
         .register::<SgdbAssetQuery>()
         .register::<SgdbAsset>()
         .register::<SgdbAssets>()
+        // S3 ([ADR 0084]): the admin's SGDB status, local to the server.
+        .register::<SgdbStatus>()
+        .register::<SgdbCacheRows>()
+        .register::<SgdbImageCacheStatus>()
+        .register::<SgdbReplicaCounters>()
         // S3 ([ADR 0085]): the catalog and its merge.
         .register::<CatalogQuery>()
         .register::<CatalogGame>()

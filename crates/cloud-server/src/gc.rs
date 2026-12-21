@@ -29,7 +29,8 @@
 //! # The orphan sweep
 //!
 //! [`sweep_orphans`]: blob files without a `blobs` row (by storage key) and temp files without an `open` upload (by
-//! upload ID), modified longer ago than the minimum age (24 h in production), are deleted.
+//! upload ID), modified longer ago than the minimum age (24 h in production), are deleted. The daily job also sweeps
+//! the SGDB image files without a row ([`crate::sgdb_images::sweep_orphans`]).
 //!
 //! [`sweep_picture_orphans`] does the same for the profile pictures ([ADR 0083]), in the same job: picture folders
 //! without a `profile_pictures` row of that user, user folders that are empty, and the folders under `tmp/avatars/`,
@@ -526,17 +527,20 @@ pub fn spawn_purge_and_gc(
     })
 }
 
-/// Starts the daily orphan sweep ([`jobs::ORPHAN_SWEEP`]): the blob files, then the picture folders.
+/// Starts the daily orphan sweep ([`jobs::ORPHAN_SWEEP`]): the blob files, the picture folders, then the SGDB image
+/// files.
 pub fn spawn_orphan_sweep(
     pool: PgPool,
     store: Arc<dyn BlobStore>,
     pictures: PictureStore,
+    sgdb_images: Arc<crate::sgdb_images::ImageFiles>,
 ) -> tokio::task::JoinHandle<()> {
     let job_pool = pool.clone();
     jobs::spawn(pool, jobs::ORPHAN_SWEEP, move || {
         let pool = job_pool.clone();
         let store = store.clone();
         let pictures = pictures.clone();
+        let sgdb_images = sgdb_images.clone();
         async move {
             let report = sweep_orphans(&pool, store.as_ref(), GRACE).await?;
             let picture_report = sweep_picture_orphans(&pool, &pictures, GRACE).await?;
@@ -547,6 +551,12 @@ pub fn spawn_orphan_sweep(
                 picture_users = picture_report.users,
                 picture_temps = picture_report.temps,
                 "swept orphan files"
+            );
+            let images = crate::sgdb_images::sweep_orphans(&pool, &sgdb_images, GRACE).await?;
+            tracing::info!(
+                images = images.images,
+                temps = images.temps,
+                "swept orphan SGDB image files"
             );
             Ok(())
         }

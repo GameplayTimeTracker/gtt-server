@@ -24,6 +24,7 @@ mod save_permissions;
 mod server_info;
 mod sessions;
 mod sgdb;
+mod sgdb_images;
 mod snapshots;
 mod storage;
 mod trash;
