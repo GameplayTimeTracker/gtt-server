@@ -6,6 +6,7 @@
 pub mod api;
 pub mod assets;
 pub mod audit;
+pub mod audit_view;
 pub mod auth;
 #[cfg(test)]
 mod bindings;
@@ -85,6 +86,8 @@ pub struct AppState {
     download_slots: Arc<downloads::DownloadSlots>,
     /// The blob download slots of this replica ([`downloads::DownloadSlots::blobs`]).
     blob_download_slots: Arc<downloads::DownloadSlots>,
+    /// The audit export slot of this replica: one export at once per admin ([`downloads::DownloadSlots::new`]).
+    audit_export_slots: Arc<downloads::DownloadSlots>,
     /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
     sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// The SGDB image cache on the data volume ([`sgdb_images`]), with or without a key: its eviction and sweep run
@@ -129,6 +132,9 @@ impl AppState {
             commit_slots: Arc::new(slots::Slots::commits()),
             download_slots: Arc::default(),
             blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
+            audit_export_slots: Arc::new(downloads::DownloadSlots::new(
+                audit_view::EXPORTS_PER_ADMIN,
+            )),
             sgdb: None,
             sgdb_images,
             proxy_warning_sent: Arc::default(),
@@ -278,6 +284,11 @@ impl AppState {
     pub(crate) fn with_blob_download_slots(mut self, slots: downloads::DownloadSlots) -> Self {
         self.blob_download_slots = Arc::new(slots);
         self
+    }
+
+    /// The audit export slots of this replica.
+    pub fn audit_export_slots(&self) -> &downloads::DownloadSlots {
+        &self.audit_export_slots
     }
 
     /// The blob download slots of this replica.

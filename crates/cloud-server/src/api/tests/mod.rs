@@ -4,6 +4,7 @@
 
 mod admin;
 mod admin_saves;
+mod audit;
 mod catalog;
 mod devices;
 mod downloads;

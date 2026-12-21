@@ -33,6 +33,8 @@
 //! | `GET /api/v1/admin/games`                      | `catalog.merge`                  | [`catalog::list`]           |
 //! | `GET /api/v1/admin/games/{id}/merge-preview`   | `catalog.merge`                  | [`catalog::preview`]        |
 //! | `POST /api/v1/admin/games/{id}/merge`          | `catalog.merge`                  | [`catalog::merge`]          |
+//! | `GET /api/v1/admin/audit`                      | `audit.read`                     | [`audit::list`]             |
+//! | `GET /api/v1/admin/audit/export`               | `audit.read`                     | [`audit::export`]           |
 //! | `GET /api/v1/admin/roles`                      | `users.manage`                   | [`admin::list_roles`]       |
 //! | `GET /api/v1/admin/invites`                    | `users.manage`                   | [`admin::list_invites`]     |
 //! | `POST /api/v1/admin/invites`                   | `users.manage`                   | [`admin::create_invite`]    |
@@ -100,6 +102,7 @@
 
 pub mod admin;
 pub mod admin_saves;
+pub mod audit;
 pub mod auth;
 pub mod catalog;
 pub mod devices;
@@ -205,6 +208,8 @@ fn session_routes(state: AppState) -> Router<AppState> {
             get(catalog::preview),
         )
         .route("/api/v1/admin/games/{id}/merge", post(catalog::merge))
+        .route("/api/v1/admin/audit", get(audit::list))
+        .route("/api/v1/admin/audit/export", get(audit::export))
         .route("/api/v1/admin/roles", get(admin::list_roles))
         .route(
             "/api/v1/admin/invites",
