@@ -16,6 +16,10 @@
 //!   sent ones, so a made-up name does not stay on a verified row. The user games keep the users' names.
 //! - **User games**: one live user game per (user, catalog game), by the partial unique index; a racing insert
 //!   re-reads.
+//! - **Merges** ([`crate::catalog`]): a writer that stores a user game of a catalog game holds the game's row with
+//!   `FOR SHARE`, after merges, in the transaction that stores it ([`begin_on_game`]); the verifier's `UPDATE` skips a
+//!   row that is merged by the time it holds the row. So no user game of a merged game is stored once the merge
+//!   commits.
 //! - **Mappings** ([`apply_mapping`]): created or replaced. A replacement moves this device's sessions and imported
 //!   offsets of the old user game to the new one, and recomputes the rollup of the moved days in both user games
 //!   ([`crate::rollup`]), in the same transaction.
@@ -170,6 +174,48 @@ pub async fn catalog_game(
     }
 }
 
+/// Begins a transaction that holds the catalog game `game_id`, after merges, with `FOR SHARE` on its row, and returns
+/// it with the game it resolved to. A catalog writer that stores a user game of a catalog game (`games:resolve`,
+/// `:map`) does so in this transaction, so it cannot race the catalog merge ([`crate::catalog`], [ADR 0085]): the
+/// merge takes `FOR NO KEY UPDATE` on the source and the target first, so either the writer's user game is committed
+/// before the merge reads the user games, or the writer waits and then sees the redirect.
+///
+/// The lock is the transaction's first one: when the row turns out to be merged after the lock (a merge committed
+/// while it waited), the transaction is rolled back and a new one follows the redirect, so it never holds a lock on a
+/// merged row (which a later merge repoints) while it waits for the next one.
+///
+/// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
+pub async fn begin_on_game(
+    pool: &PgPool,
+    game_id: Uuid,
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Uuid), ApiError> {
+    let mut game = game_id;
+    for _ in 0..=MAX_MERGE_DEPTH {
+        let mut tx = pool.begin().await?;
+        let end = resolve_merges(&mut tx, game).await?;
+        let merged: Option<Option<Uuid>> =
+            sqlx::query_scalar("SELECT merged_into_game_id FROM games WHERE id = $1 FOR SHARE")
+                .bind(end)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match merged {
+            Some(None) => return Ok((tx, end)),
+            Some(Some(_)) => {
+                tx.rollback().await?;
+                game = end;
+            }
+            None => {
+                return Err(ApiError::internal(anyhow::anyhow!(
+                    "the catalog game {end} vanished"
+                )));
+            }
+        }
+    }
+    Err(ApiError::internal(anyhow::anyhow!(
+        "the catalog game {game_id} has a chain of merges that does not end"
+    )))
+}
+
 /// How [`find_or_create_game`] may check a new SGDB ID.
 pub enum Lookup<'a> {
     /// The proxy is off: no check, the row stays unverified.
@@ -290,11 +336,18 @@ fn catalog_year(year: Option<i32>) -> Option<i32> {
 }
 
 /// Marks an unverified catalog row verified with SGDB's name and release year, over the ones it was made with. A
-/// row that is verified already is left as it is.
+/// row that is verified already, or merged, is left as it is.
+///
+/// The `UPDATE` locks the row, so it waits for a catalog merge that holds it ([`crate::catalog`]) and then checks its
+/// condition again on the row as the merge left it: a source that was merged meanwhile is not renamed. Its SGDB ID
+/// moved to the target, which keeps its own name and verification, and the next run checks the target if it is
+/// unverified ([ADR 0085]).
+///
+/// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
 async fn mark_verified(pool: &PgPool, game_id: Uuid, game: &SgdbGame) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE games SET verified_at = now(), name = $2, release_year = $3, updated_at = now()
-         WHERE id = $1 AND verified_at IS NULL",
+         WHERE id = $1 AND verified_at IS NULL AND merged_into_game_id IS NULL",
     )
     .bind(game_id)
     .bind(catalog_name(&game.name))
@@ -623,7 +676,9 @@ pub async fn verify_unverified(
             }
             GameLookup::NotFound => {
                 tracing::warn!(%game_id, sgdb_id, "SteamGridDB does not know a catalog game; it stays unverified");
-                sqlx::query("UPDATE games SET updated_at = now() WHERE id = $1")
+                sqlx::query(
+                    "UPDATE games SET updated_at = now() WHERE id = $1 AND merged_into_game_id IS NULL",
+                )
                     .bind(game_id)
                     .execute(pool)
                     .await?;

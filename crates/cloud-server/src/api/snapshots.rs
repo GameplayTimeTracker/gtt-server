@@ -257,6 +257,9 @@ pub async fn commit(
         tx.rollback().await?;
         return Ok(committed(StatusCode::OK, stored));
     }
+    // Again under the user's row lock: a catalog merge that folded this user game while the commit waited for the lock
+    // has deleted it (ADR 0085); the desktop finds the surviving user game at its next `games:resolve`.
+    require_live_user_game(&mut tx, user_game_id, user_id).await?;
     if let Some(quota) = quota {
         check_commit_quota(&mut tx, user_id, quota, files.len()).await?;
     }

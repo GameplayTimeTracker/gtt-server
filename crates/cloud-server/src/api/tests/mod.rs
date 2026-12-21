@@ -4,6 +4,7 @@
 
 mod admin;
 mod admin_saves;
+mod catalog;
 mod devices;
 mod downloads;
 mod games;

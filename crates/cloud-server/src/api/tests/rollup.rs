@@ -5,6 +5,10 @@
 //! here a second time on purpose (by source unions instead of the sweep of [`crate::stats::attribute`], and day
 //! arithmetic on milliseconds instead of [`crate::rollup::days_of`]), and fails on a missing or an extra row.
 //!
+//! The write paths: `sessions:batch`, `sessions:delete`, `:map` and `games:resolve` that move sessions, a change of
+//! `user_games.game_id`, a change of the privacy settings, the purge of a deleted user, and the catalog merge with its
+//! fold ([`crate::catalog`]).
+//!
 //! **A new write path joins [`every_write_path_keeps_the_rollup_true`]**, through the HTTP API where it has a route.
 //!
 //! [ADR 0055]: ../../../../../docs/decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
@@ -442,7 +446,7 @@ fn random_ids(rng: &mut Lcg, sent: &Sent, count: usize) -> Vec<Value> {
     picked
 }
 
-/// Sets `user_games.game_id` and recomputes every day of the user game, as the S3 catalog merge will.
+/// Sets `user_games.game_id` and recomputes every day of the user game, as the catalog merge does.
 async fn set_game_id(pool: &PgPool, user_game: Uuid, game: Option<Uuid>) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("UPDATE user_games SET game_id = $2 WHERE id = $1")
@@ -578,9 +582,46 @@ db_test! {
                 check_consistency(&pool, &format!("round {round}: resolve back")).await;
             }
 
-            // A change of user_games.game_id (the S3 catalog merge), through the function: every day of Gamma.
+            // A change of user_games.game_id, through the function: every day of Gamma.
             set_game_id(&pool, w.ug_g, if round % 2 == 0 { Some(renamed) } else { None }).await;
             check_consistency(&pool, &format!("round {round}: game_id")).await;
+
+            // The catalog merge (ADR 0085), through `POST /api/v1/admin/games/{id}/merge`: Alice has a user game of
+            // both games with sessions from two devices (a fold), Bob only one of the source (a move).
+            let (target_sgdb, source_sgdb) = (7000 + 2 * round as u64, 7001 + 2 * round as u64);
+            let (lt, ls, ls2, lb) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+            let ug_target = resolve(&server, &w.d1.access, lt, "Merge target", target_sgdb).await;
+            let ug_source = resolve(&server, &w.d1.access, ls, "Merge source", source_sgdb).await;
+            assert_eq!(resolve(&server, &w.d2.access, ls2, "Merge source", source_sgdb).await, ug_source);
+            let ug_bob = resolve(&server, &w.d3.access, lb, "Merge source", source_sgdb).await;
+            let mut merge_sent = Sent::default();
+            let items = random_batch(&mut rng, &[lt, ls], &mut merge_sent, 20);
+            batch(&server, &w.d1.access, &items).await;
+            let items = random_batch(&mut rng, &[ls2], &mut Sent::default(), 10);
+            batch(&server, &w.d2.access, &items).await;
+            let items = random_batch(&mut rng, &[lb], &mut Sent::default(), 10);
+            batch(&server, &w.d3.access, &items).await;
+            check_consistency(&pool, &format!("round {round}: before the merge")).await;
+            let game_of = |user_game: Uuid| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, Uuid>("SELECT game_id FROM user_games WHERE id = $1")
+                        .bind(user_game)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap()
+                }
+            };
+            let (target, source) = (game_of(ug_target).await, game_of(ug_source).await);
+            let reply = server
+                .post(&format!("/api/v1/admin/games/{source}/merge"), json!({ "into_game_id": target }))
+                .session(&admin)
+                .send()
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+            assert_eq!((&reply.json["user_games_moved"], &reply.json["user_games_folded"]), (&json!(1), &json!(1)));
+            assert_eq!(game_of(ug_bob).await, target);
+            check_consistency(&pool, &format!("round {round}: the catalog merge")).await;
 
             // A change of the privacy settings (ADR 0073), through `PATCH /api/v1/me/privacy`: first sessions that
             // still run (they may end 5 minutes from now), so a new period stores some of them as `private`.

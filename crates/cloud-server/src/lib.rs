@@ -10,6 +10,7 @@ pub mod auth;
 #[cfg(test)]
 mod bindings;
 pub mod bootstrap;
+pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod deletion;

@@ -27,6 +27,11 @@
 //! when the call creates the user game. An existing user game keeps its policies; without `retention`, a new one gets
 //! the defaults.
 //!
+//! **Locks** ([ADR 0085]): a call that stores a user game of a catalog game holds the catalog game's row `FOR SHARE`,
+//! after merges ([`games::begin_on_game`]), then the user row `FOR SHARE`, then what [`games::apply_mapping`] locks.
+//! The catalog merge takes the same rows in the same order, so a resolve or map either commits before the merge reads
+//! the user games, or waits and then uses the target and the user games as the merge left them.
+//!
 //! **Map** with `unidentified` is idempotent: when this device already maps the local game to an unidentified user
 //! game, that mapping is kept and returned. Map errors are request errors: another user's or a deleted user game is `404`; an unknown SGDB ID is
 //! `422 games.sgdb_unknown`; an offset out of range `422 games.offset_out_of_range`; a bad name, or a `retention` value out of range (the field is
@@ -34,6 +39,7 @@
 //!
 //! [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [ADR 0062]: ../../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+//! [ADR 0085]: ../../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
 
 use std::{collections::HashSet, time::Duration};
 
@@ -55,6 +61,7 @@ use crate::{
     auth::{AuthAny, AuthDevice, bearer::DeviceUser, validate},
     error::{ApiError, FieldError},
     games::{self, CatalogGame, Lookup, Requester},
+    privacy,
 };
 
 /// How long one resolve call may spend on SGDB checks of new IDs.
@@ -130,24 +137,29 @@ impl Resolver<'_> {
         }
         let (user_id, device_id) = (self.device.user.id, self.device.device_id);
 
-        let mut conn = self.state.db().acquire().await?;
-        let mapped = games::current_mapping(&mut conn, device_id, local_game_id).await?;
+        // The user row first (`FOR SHARE`): a catalog merge that folds this user's user games holds it, so the mapping
+        // read here is the one after the fold.
+        let mut tx = self.state.db().begin().await?;
+        privacy::share_user(&mut tx, user_id).await?;
+        let mapped = games::current_mapping(&mut tx, device_id, local_game_id).await?;
         if let Some((user_game, mapped_game)) = mapped {
             let same = match item.sgdb_id {
                 None => true,
                 Some(sgdb_id) => {
                     mapped_game.is_some()
-                        && games::catalog_game(&mut conn, sgdb_id).await? == mapped_game
+                        && games::catalog_game(&mut tx, sgdb_id).await? == mapped_game
                 }
             };
             if same {
                 if let Some(offset) = item.imported {
-                    games::store_offset(&mut conn, user_id, device_id, user_game, offset).await?;
+                    games::store_offset(&mut tx, user_id, device_id, user_game, offset).await?;
                 }
-                return self.mapped(&mut conn, local_game_id, user_game).await;
+                let result = self.mapped(&mut tx, local_game_id, user_game).await?;
+                tx.commit().await?;
+                return Ok(result);
             }
         }
-        drop(conn);
+        tx.rollback().await?;
 
         let Some(sgdb_id) = item.sgdb_id else {
             let candidates = match &self.user_games {
@@ -181,7 +193,9 @@ impl Resolver<'_> {
             CatalogGame::Game(game) => game,
             CatalogGame::Unknown => return Ok(rejected(codes::GAMES_SGDB_UNKNOWN)),
         };
-        let mut tx = self.state.db().begin().await?;
+        // The catalog game `FOR SHARE`, after merges, then the user row: the order of the catalog merge (ADR 0085).
+        let (mut tx, game) = games::begin_on_game(self.state.db(), game).await?;
+        privacy::share_user(&mut tx, user_id).await?;
         let user_game =
             games::user_game_for(&mut tx, user_id, game, &name, item.retention.as_ref()).await?;
         games::apply_mapping(
@@ -300,7 +314,17 @@ pub async fn map(
         _ => None,
     };
 
-    let mut tx = state.db().begin().await?;
+    // The catalog game `FOR SHARE`, after merges, then the user row (`FOR SHARE`): the order of the catalog merge,
+    // which holds both while it moves and folds user games (ADR 0085). After the user row, a user game that a merge
+    // folded is gone (`404`), and a merged catalog game is not used.
+    let (mut tx, catalog) = match catalog {
+        Some(game) => {
+            let (tx, game) = games::begin_on_game(state.db(), game).await?;
+            (tx, Some(game))
+        }
+        None => (state.db().begin().await?, None),
+    };
+    privacy::share_user(&mut tx, user_id).await?;
     let user_game = match (body.target, catalog) {
         (MapTarget::UserGameId(id), _) => {
             // Checked again under its row lock after the mapping, so it cannot be deleted under the new mapping. The

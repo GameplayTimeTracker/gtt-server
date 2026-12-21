@@ -91,6 +91,10 @@ pub enum ErrorCode {
     GamesOffsetOutOfRange,
     #[serde(rename = "games.not_mapped")]
     GamesNotMapped,
+    #[serde(rename = "catalog.same_game")]
+    CatalogSameGame,
+    #[serde(rename = "catalog.already_merged")]
+    CatalogAlreadyMerged,
     #[serde(rename = "sgdb.disabled")]
     SgdbDisabled,
     #[serde(rename = "sgdb.busy")]
@@ -179,6 +183,8 @@ impl ErrorCode {
             Self::GamesSgdbUnknown => codes::GAMES_SGDB_UNKNOWN,
             Self::GamesOffsetOutOfRange => codes::GAMES_OFFSET_OUT_OF_RANGE,
             Self::GamesNotMapped => codes::GAMES_NOT_MAPPED,
+            Self::CatalogSameGame => codes::CATALOG_SAME_GAME,
+            Self::CatalogAlreadyMerged => codes::CATALOG_ALREADY_MERGED,
             Self::SgdbDisabled => codes::SGDB_DISABLED,
             Self::SgdbBusy => codes::SGDB_BUSY,
             Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
@@ -451,6 +457,16 @@ pub enum ApiError {
     /// [ADR 0072]: ../../../docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
     #[error("this game is not mapped on this device")]
     GamesNotMapped,
+    /// A catalog merge of a game into itself ([ADR 0085]). `409`.
+    ///
+    /// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
+    #[error("a game cannot be merged into itself")]
+    CatalogSameGame,
+    /// A catalog merge whose source or target was merged already ([ADR 0085]). `409`.
+    ///
+    /// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
+    #[error("the game or the target was merged already")]
+    CatalogAlreadyMerged,
     /// The replica holds its most presence streams ([ADR 0075]). `503`, `Retry-After: 30`.
     ///
     /// [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
@@ -527,6 +543,8 @@ impl ApiError {
             | Self::UploadsTooManyOpen
             | Self::SnapshotsNotInTrash
             | Self::GamesNotMapped
+            | Self::CatalogSameGame
+            | Self::CatalogAlreadyMerged
             | Self::PresenceTooMany => StatusCode::CONFLICT,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -588,6 +606,8 @@ impl ApiError {
             Self::AdminUnlockRequired => ErrorCode::AdminUnlockRequired,
             Self::AdminConfirmationMismatch => ErrorCode::AdminConfirmationMismatch,
             Self::GamesNotMapped => ErrorCode::GamesNotMapped,
+            Self::CatalogSameGame => ErrorCode::CatalogSameGame,
+            Self::CatalogAlreadyMerged => ErrorCode::CatalogAlreadyMerged,
             Self::PresenceBusy => ErrorCode::PresenceBusy,
             Self::PresenceTooMany => ErrorCode::PresenceTooMany,
             Self::Internal(_) => ErrorCode::Internal,
@@ -781,6 +801,8 @@ mod tests {
             ErrorCode::AdminUnlockRequired,
             ErrorCode::AdminConfirmationMismatch,
             ErrorCode::GamesNotMapped,
+            ErrorCode::CatalogSameGame,
+            ErrorCode::CatalogAlreadyMerged,
             ErrorCode::PresenceBusy,
             ErrorCode::PresenceTooMany,
             ErrorCode::Internal,
@@ -927,6 +949,19 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(retry, None);
         assert_eq!(json["code"], "games.not_mapped");
+    }
+
+    #[tokio::test]
+    async fn the_catalog_errors_have_their_documented_status_and_code() {
+        for (error, code) in [
+            (ApiError::CatalogSameGame, "catalog.same_game"),
+            (ApiError::CatalogAlreadyMerged, "catalog.already_merged"),
+        ] {
+            let (status, retry, json) = body_of(error).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(retry, None);
+            assert_eq!(json["code"], code);
+        }
     }
 
     #[tokio::test]

@@ -30,6 +30,9 @@
 //! | `GET /api/v1/admin/user-games/{id}/snapshots`  | `files.read_any`, unlock         | [`admin_saves::snapshots`]  |
 //! | `GET /api/v1/admin/snapshots/{id}`             | `files.read_any`, unlock         | [`admin_saves::manifest`]   |
 //! | `GET /api/v1/admin/snapshots/{id}/archive`     | `files.read_any`, unlock         | [`admin_saves::archive`]    |
+//! | `GET /api/v1/admin/games`                      | `catalog.merge`                  | [`catalog::list`]           |
+//! | `GET /api/v1/admin/games/{id}/merge-preview`   | `catalog.merge`                  | [`catalog::preview`]        |
+//! | `POST /api/v1/admin/games/{id}/merge`          | `catalog.merge`                  | [`catalog::merge`]          |
 //! | `GET /api/v1/admin/roles`                      | `users.manage`                   | [`admin::list_roles`]       |
 //! | `GET /api/v1/admin/invites`                    | `users.manage`                   | [`admin::list_invites`]     |
 //! | `POST /api/v1/admin/invites`                   | `users.manage`                   | [`admin::create_invite`]    |
@@ -88,6 +91,7 @@
 pub mod admin;
 pub mod admin_saves;
 pub mod auth;
+pub mod catalog;
 pub mod devices;
 pub mod downloads;
 pub mod games;
@@ -183,6 +187,13 @@ fn session_routes(state: AppState) -> Router<AppState> {
             "/api/v1/admin/snapshots/{id}/archive",
             get(admin_saves::archive),
         )
+        // The catalog merge (ADR 0085): cookie only; the merge is a cookie `POST`, so it gets the full CSRF check.
+        .route("/api/v1/admin/games", get(catalog::list))
+        .route(
+            "/api/v1/admin/games/{id}/merge-preview",
+            get(catalog::preview),
+        )
+        .route("/api/v1/admin/games/{id}/merge", post(catalog::merge))
         .route("/api/v1/admin/roles", get(admin::list_roles))
         .route(
             "/api/v1/admin/invites",

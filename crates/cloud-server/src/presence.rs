@@ -14,8 +14,10 @@
 //! - **End** events go out for every public row that goes away or turns private: the desktop's `DELETE`, a heartbeat
 //!   that turns it private, a change of the privacy settings ([`crate::privacy::change`]), the stale job
 //!   ([`sweep_stale`]), a revoked device ([`end_device`], from [`crate::devices::revoke`]), a revoked set of devices or
-//!   a disabled user ([`end_user`], from [`crate::devices::revoke_all`] and the admin `PATCH`), and a mapping that
-//!   moves a local game to another user game ([`end_device_game`]).
+//!   a disabled user ([`end_user`], from [`crate::devices::revoke_all`] and the admin `PATCH`), a mapping that
+//!   moves a local game to another user game ([`end_device_game`]), and the catalog merge's fold of two live sessions
+//!   of one device ([`end_sessions`]). The merge also sends a `start` for each live session that it moved to another
+//!   catalog game ([`announce_sessions`]), so the feed's entry shows the target.
 //! - **Lock order** of the presence `PUT` ([`put_live`]): the user row `FOR SHARE` (as `sessions:batch`: a change of
 //!   the privacy settings takes `FOR NO KEY UPDATE` on it, so the two serialize), then the device row `FOR SHARE` (a
 //!   revoke takes `FOR UPDATE` on it, so a write either commits before the revoke, which then deletes its row, or
@@ -442,6 +444,42 @@ pub async fn end_device_game(
     .fetch_all(&mut *conn)
     .await?;
     notify_ends(conn, &rows).await
+}
+
+/// Deletes these live sessions (locked in ID order), with the `end` of each one that the feed may have shown
+/// (`shown!`): the catalog merge's fold of two live sessions of one device ([`crate::catalog`]). In the caller's
+/// transaction. Returns how many.
+pub async fn end_sessions(conn: &mut PgConnection, ids: &[Uuid]) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let rows: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(concat!(
+        "DELETE FROM live_sessions
+         WHERE id IN (SELECT id FROM live_sessions WHERE id = ANY($1) ORDER BY id FOR UPDATE)
+         RETURNING id, user_id, ",
+        shown!()
+    ))
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    notify_ends(conn, &rows).await?;
+    Ok(rows.len() as u64)
+}
+
+/// Sends a `start` for each of these live sessions that the feed shows now ([`feed::live_entries`]), so a client
+/// replaces its entry (by ID) with the current one: the catalog merge moved them to another catalog game
+/// ([`crate::catalog`]). In the caller's transaction, after the change.
+pub async fn announce_sessions(conn: &mut PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
+    let mut starts = Vec::new();
+    for &id in ids {
+        starts.extend(
+            feed::live_entries(conn, Scope::Session(id))
+                .await?
+                .into_iter()
+                .map(|entry| Envelope::Start { entry }),
+        );
+    }
+    notify(conn, &starts).await
 }
 
 /// The stale job's work: deletes every live session without a heartbeat for [`STALE_AFTER`], with the `end` of each

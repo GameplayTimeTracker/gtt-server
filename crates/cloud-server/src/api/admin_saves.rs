@@ -166,7 +166,8 @@ pub async fn user_games(
 }
 
 /// `POST /api/v1/admin/user-games/{id}/unlock {confirmation}` (`files.read_any`) → `201 { expires_at }`. See the
-/// module docs.
+/// module docs. The user game is read `FOR KEY SHARE`: a catalog merge that folds it holds its row, so the unlock
+/// either commits first (and the merge deletes it with the user game) or waits and then finds no user game (`404`).
 pub async fn unlock(
     State(state): State<AppState>,
     context: RequestContext,
@@ -181,7 +182,8 @@ pub async fn unlock(
     let (user_id, username, display_name): (Uuid, String, String) = sqlx::query_as(
         "SELECT u.id, u.username, ug.display_name
          FROM user_games ug JOIN users u ON u.id = ug.user_id
-         WHERE ug.id = $1 AND ug.deleted_at IS NULL AND u.deleted_at IS NULL",
+         WHERE ug.id = $1 AND ug.deleted_at IS NULL AND u.deleted_at IS NULL
+         FOR KEY SHARE OF ug",
     )
     .bind(user_game_id)
     .fetch_optional(&mut *tx)
