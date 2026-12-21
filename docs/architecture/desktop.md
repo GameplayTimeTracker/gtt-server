@@ -6,7 +6,9 @@ GTT Desktop is a single process ([ADR 0001]). The Tauri shell starts the `deskto
 the webview and talks to the core only through typed Tauri commands (request/response) and events (push).
 
 The app keeps running in the system tray when the window is closed, so tracking continues. Quitting from the tray
-stops tracking. `tauri-plugin-single-instance` is required: two instances would track every session twice.
+stops tracking. The tray menu lists the running games, has the checkable **Private session** item above **Quit** while
+the cloud account is `active` and its server has the social core ([ADR 0089] § 3, [ADR 0090] § The tray), and is
+rebuilt from the stored state on the session, games, `cloud-sync-changed` and `privacy-changed` events. `tauri-plugin-single-instance` is required: two instances would track every session twice.
 
 | Module      | What it does                                                                  |
 |-------------|-------------------------------------------------------------------------------|
@@ -25,7 +27,7 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
-| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]) |
+| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]); the privacy state and the presence task, which sends the live session of a public run ([ADR 0090]) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
 The shell, not the core, opens external links ([ADR 0033]), the cloud's authorize page ([ADR 0044]) and drives the
@@ -275,6 +277,30 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     `restore` as `backups_restore` returns it (`declined` keeps the local snapshot), and sends `backup-progress` with
     the operation `cloud_download`. `cloud_restorable_user_games()` lists the user's games that have server snapshots
     (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
+  - Privacy ([ADR 0089] § 3, [ADR 0090] § Privacy). `cloud_privacy()` returns `{ available, private_now,
+    private_session_on, default_visibility, until, pending }`: `available` while the account is `active` and its
+    server has the social core, `private_now` from the stored settings (a timed private session counts until its end
+    plus 5 minutes, for clock skew), `private_session_on` for the tray's check mark (`on`, or `until` an end in the
+    future), `pending` while a `privacy.update` row waits. `cloud_set_private_session(on)` sends the change at once and returns
+    the new state; when the server cannot be reached, the change applies locally and waits in the outbox
+    (`pending: true`). It gives `cloud.not_connected` without the social core.
+  - Profile picture ([ADR 0089] § 1, [ADR 0090] § Pictures, [ADR 0091]). `pictures_status()` returns `{ available,
+    picture_file, pending, updated_at }`: `available` while the account is `active` and its server keeps pictures,
+    `picture_file` the absolute path of the local picture for the asset protocol (`null` without one), `pending` while a
+    `profile.update` row waits. `pictures_choose_via_picker()` opens the native file picker (JPEG, PNG, WebP or SVG),
+    has the core read and check the file, and returns `{ token, width, height, preview, format }` or `null` when the
+    user cancels. The `preview` is a PNG of at most 1024 pixels on the longer side as a `data:` URL that the core
+    encoded from pixels it decoded or rendered itself; the page never gets a path, bytes or SVG markup. `width` and
+    `height` are the image's own size (after the EXIF orientation; an SVG's intrinsic size), and the crop square is in
+    these pixels. The core keeps the one latest pick in memory for 10 minutes. `pictures_upload(token, crop)` sends it
+    with the crop `{ x, y, size }` (clamped into the image); a token works once, and a second render at the same time
+    gives `pictures.busy`. `pictures_remove()` removes the picture. `pictures_history()` returns the server's pictures
+    (at most 5, newest first) as `{ id, created_at, current, preview }` with a 128-pixel preview, and needs the server.
+    `pictures_pick(id)` makes one current; offline it works only for a picture of the last `pictures_history` read.
+    An upload, a pick and a removal go to the server at once, and apply locally and wait in the outbox when the
+    server cannot be reached. The codes are `pictures.unavailable`, `pictures.upload_not_allowed`,
+    `pictures.too_large`, `pictures.unsupported_type`, `pictures.invalid`, `pictures.busy`,
+    `pictures.choice_expired` and `pictures.not_found`, besides the `cloud.*` codes.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
     `cloud_account_change_url`, `cloud_connect_replace`, `cloud_forget`, `cloud_restore` and `cloud_game_map` (when it
     replaces a mapping) open native dialogs in the shared slot, and a busy slot gives `declined`.
@@ -294,6 +320,8 @@ may listen to them and may not emit any.
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
 | `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
+| `privacy-changed`  | `{ available, private_now, private_session_on, default_visibility, until, pending }`, as `cloud_privacy` returns it | The privacy state changed: the toggle, a sync run that read or sent the settings, or the server's `social` flag ([ADR 0090]) |
+| `profile-changed`  | `{ updated_at }` (`avatar_updated_at`, or `null`) | The profile picture changed, here or from the server, or its waiting change was sent. The UI calls `pictures_status` ([ADR 0090]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
@@ -545,7 +573,7 @@ The rules are in [ADR 0025]:
 - `sessions_add_manual(game_id, started_at, duration_s)`: 1 s to 7 days, starting no earlier than 2000-01-01 and
   ending no later than now. A value outside these bounds is `validation.invalid`, with the field in the details. The
   game must exist and not be deleted (`game.not_found`). The core stores `last_activity_at = ended_at` and the
-  visibility `public`.
+  visibility of the privacy state at the time the session is added ([ADR 0090]).
 - The core refuses a manual session that overlaps a session of the same game, of any source, with
   `session.overlap`. Sessions are half-open intervals. The check includes the running session and the session the
   tracker holds in memory before it is written ([ADR 0013]): the tracker shares a list of its unwritten sessions with
@@ -764,10 +792,14 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 
 1. **SteamGridDB** (`assets_refresh` with the mode `sgdb_full`). The core uses `game.sgdb_id` if one is set; otherwise it
    searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
-   fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
-   proxy serves images since S3 (the desktop uses it in D2) ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). From M6, `assets_sgdb_search`
-   and the game lookup go through the connected cloud proxy first when `server-info.sgdb_proxy` is `true`, then the
-   user's key ([ADR 0046]). **A name search never stores
+   fails leaves the other. The sources are the connected cloud proxy when `server-info.sgdb_proxy` is `true`, then the
+   user's API key, then none (`sgdb.no_key`) ([ADR 0046], [ADR 0090], [cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)).
+   `assets_sgdb_search`, the game lookup, the asset lists and the image downloads all take this order. A proxy failure
+   other than `sgdb.not_found` or `sgdb.invalid_input` falls back to the key, for the images the proxy did not
+   deliver. Through the proxy, the core reads the list of each kind (at most 500 assets, at most 1 MiB), picks the
+   best with `sgdb::select` as with the key, and downloads it (at most 20 MiB in 60 s; the `Content-Type` and the magic
+   number must both be PNG, JPEG or WebP and agree). The proxy serves no ICO; an icon from it may be PNG, JPEG or
+   WebP. `assets_sgdb_available()` returns `{ key, proxy }`. **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
    to the wrong shared stats.
@@ -785,7 +817,7 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    - An image file (PNG, JPEG, WebP or ICO by its content, at most 20 MiB) is decoded.
    - An icon theme name (from a `.desktop` file, Linux only) is looked up in the `hicolor` theme, PNG sizes from
      512×512 down to 32×32, under `$XDG_DATA_HOME/icons` and at most 16 `$XDG_DATA_DIRS` entries, then
-     `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
+     `/usr/share/pixmaps`. SVG icons are skipped: the asset pipeline does not rasterize SVG (only the profile picture pipeline does, [ADR 0089] § 1).
    - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]).
      It must name a regular file before it is opened, so a device node is never opened; then it is opened without
      blocking, and the opened handle must be a regular file too.
@@ -821,9 +853,9 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 
 **After a game is added** (`Games::create_from_picked`, for an executable or a shortcut), the core runs the automatic
 choice in the background, `Assets::populate_new_game(game_id, hint)`. It first stores the shortcut's icon hint, if
-there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and a key stored: SGDB, then the local icon
-and the generated hero for what SGDB did not have. Otherwise: the local icon and the generated hero, then SGDB (with a
-key) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
+there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and an SGDB source (the cloud proxy or a
+stored key): SGDB, then the local icon and the generated hero for what SGDB did not have. Otherwise: the local icon and
+the generated hero, then SGDB (with a source) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
 fails is logged and skipped.
 
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
@@ -834,11 +866,11 @@ WebP, ICO) and takes no path from the page ([ADR 0014]). `assets_clear(game_id, 
 its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 
 - **Refresh images** (a menu): *Icon from the program* (`icon_from_exe`), *Hero image from the icon*
-  (`hero_from_icon`, needs an icon) and, only when an API key is stored, *Icon and hero image from SteamGridDB*
-  (`sgdb_full`). The page learns whether a key is stored from `secrets_sgdb_key_status`. Without a key, it points to
+  (`hero_from_icon`, needs an icon) and, only when an API key is stored or the cloud proxy is on, *Icon and hero image
+  from SteamGridDB* (`sgdb_full`). The page learns both from `assets_sgdb_available`. Without either, it points to
   Settings.
 - **Choose icon… / Choose hero image…** (`assets_set_custom_via_picker`) and **Remove** (`assets_clear`).
-- **SteamGridDB match**, shown only with a key: the user searches (`assets_sgdb_search`, by default for the game's
+- **SteamGridDB match**, shown only with a key or the cloud proxy: the user searches (`assets_sgdb_search`, by default for the game's
   name), chooses a result, and **reads the wrong-pick warning before** the page calls `assets_set_sgdb_id`
   ([ADR 0005], [ADR 0020]). The same step offers to download the match's images (a checkbox, checked), because setting
   the ID fetches none. A match can also be removed. The page never sets an ID on its own.
@@ -1705,3 +1737,6 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md

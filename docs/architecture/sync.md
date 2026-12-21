@@ -318,7 +318,7 @@ the other.
 
 ## Profile and settings
 
-- **Profile picture** (the server side is built in S3, the desktop side comes with D2, [ADR 0083], [ADR 0089],
+- **Profile picture** (built in S3 on the server and in D2 on the desktop, [ADR 0083], [ADR 0089],
   [ADR 0090]): last write wins, by `profile_picture_updated_at`, which the server sets at every change, an upload, a
   pick or a removal ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when
   `server-info.pictures` is `true`.
@@ -338,24 +338,52 @@ the other.
   with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token), and
   stores what it read on the account. The tray's **Private session** toggle sends `{ "mode": "on" }` or
   `{ "mode": "off" }` ([ADR 0089]). If the server cannot be reached, the desktop stores the new state at once and the
-  change waits in the outbox (`privacy.update`, one row per account with the newest choice); a run sends that row
-  before it reads. The server also enforces privacy when data arrives: a stale `public` from the desktop never
-  overrides a private setting on the server ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The server
-  side is built (S2). The desktop side comes with D2.
-- **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game whose session
+  change waits in the outbox (`privacy.update`, one row per account with the newest choice). The row also holds its
+  **base**: the server's private session mode (`off`, `on` or `until`) that the desktop last read before the first
+  offline toggle; a newer offline toggle keeps it. A run sends a waiting `off` as a compare-and-set: it reads the
+  server's settings first, and sends the `PATCH` only when the server's mode is still the base. Otherwise the row is
+  dropped (no rejection) and the server's state is stored: the web UI changed it after the desktop last read it, and
+  that change is newer. So an offline `off` never ends a private session that the web UI started meanwhile. A waiting
+  `on` is always sent, because it can only make the user more private. While the row
+  waits in its backoff, no read overwrites the local state. A row that the server refuses with a `4xx` other than
+  `401` and `429` goes to `sync_rejection`, and the server's state from the same run's read is stored. The server also
+  enforces privacy when data arrives: a stale `public` from the desktop never overrides a private setting on the
+  server ([cloud.md § Presence](cloud.md#presence-and-public-stats)). A tracked session takes the privacy state at its
+  `started_at` as its visibility, a manual session the state when it is added ([ADR 0090]). Two local rules make this
+  safer:
+  - **A timed private session** (`until`, from the web UI) counts as private on the desktop until `until` plus
+    5 minutes. The two clocks can differ, and private for a little longer is the safe side.
+  - **The local private-until boundary**: when the stored state goes from private to public (a read, or the toggle,
+    online or offline), the desktop stores that moment on the account (`privacy_private_until`). A session that
+    started at or before it is private. The tracker writes a session only `tracking.min_session_s` after its start,
+    so without the boundary a game that started in a private session that ended a few seconds later would be written
+    `public`.
+
+- **Presence** (built in S2 on the server and in D2 on the desktop): for each running game whose session
   is public, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the
   end ([ADR 0072], [ADR 0075]). **A private run sends nothing**: a game whose session starts while the user is private
   sends no `PUT` and no `DELETE` for its whole run, and when the user turns private while a public game runs, the
-  desktop sends `DELETE` at once and nothing more for that run ([ADR 0089]). The server answers with the stored
-  visibility; an answer of `private` counts as turning private. The server limits a device to 30 presence calls at once
-  and then one every 2 s ([ADR 0079]); the desktop keeps the same limit itself, and one call a minute per running game
-  is far below it. The desktop sends nothing when `server-info.social` is `false`.
+  desktop sends `DELETE` at once and nothing more for that run ([ADR 0089]). The stored settings can be up to one sync
+  interval old, so **before the first `PUT` of a run** the desktop reads `GET /api/v1/me/privacy` (under the same lock
+  as the toggle and the sync step; while a `privacy.update` row waits, the stored local state is the newest and decides).
+  It stores the answer and decides on it. Settings that were never read count as "no presence". If the read fails, no
+  `PUT` goes; the next heartbeat reads again. Right before each `PUT` the desktop checks the stored state again, and a
+  lagged event stream ends in the same check. The server answers with the stored visibility; an answer of `private`
+  counts as turning private. The server limits a device to 30 presence calls at once and then one every 2 s
+  ([ADR 0079]); the desktop keeps the same limit itself, and one call a minute per running game is far below it. The
+  desktop sends nothing when `server-info.social` is `false`, and no `PUT` while session sync is off: the user chose not
+  to share play (an open question for the owner; the safe choice for now). One task of the desktop sends it, from the
+  core's start to its shutdown; it never waits in the outbox and never blocks the tracker or a sync run. Each session
+  records whether a `PUT` was attempted for it and no last `DELETE` went yet (`game_session.presence_sent`). At its
+  start the task sends a `DELETE` for each session that crash recovery closed or discarded with `presence_sent = 1`,
+  and at shutdown the `DELETE`s of its running public games, with 2 s for all of them ([ADR 0090] § Presence).
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
 
-The server side of every row below is built (S1). The desktop (D1) behaves as the rows say; [ADR 0068] § The failure
-matrix, as built, and [ADR 0069] give the details.
+The server side of every row below is built (S1 to S3). The desktop behaves as the rows say: D1 for the sync rows
+([ADR 0068] § The failure matrix, as built, and [ADR 0069] give the details), and D2 for the privacy, picture and
+presence rows ([ADR 0090], [ADR 0091]).
 
 | Situation                                 | Behavior                                                                      |
 |-------------------------------------------|-------------------------------------------------------------------------------|
@@ -382,8 +410,11 @@ matrix, as built, and [ADR 0069] give the details.
 | A download that drops                     | Resume with one `Range` request, up to 3 times. A blob must arrive within 60 s plus its size at 64 KiB/s, else the restore fails with `cloud.unreachable` and stores nothing. |
 | A blob or manifest that fails a check     | `cloud.bad_response`. The restore stores nothing and deletes its temporary files. |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
-| `409 games.not_mapped` on a presence `PUT` (D2, not built) | Resolve the game again, as in the row above, then send the next heartbeat. |
-| `429` on a presence call (D2, not built)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
+| `403`, `415` or `422` on a `profile.update` | Drop the row into `sync_rejection`, delete its pending file and set `avatar_updated_at` to `NULL`, so the server's picture wins in the same run. |
+| `privacy.update` refused with a `4xx` other than `401`, `429` | Drop it into `sync_rejection`; the run then reads the server's settings. |
+| The private session toggle with no answer, `429` or a `5xx` | Store the requested state at once and write the `privacy.update` row (its payload replaced by a newer toggle). Any other error answer is shown, and nothing is stored. |
+| `409 games.not_mapped` on a presence `PUT` | Resolve the game again, as in the row above, then send the next heartbeat. |
+| `429` on a presence call | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
@@ -404,3 +435,4 @@ matrix, as built, and [ADR 0069] give the details.
 [ADR 0083]: ../decisions/0083-profile-pictures-files-conversion-history-and-sync.md
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
