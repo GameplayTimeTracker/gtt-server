@@ -402,6 +402,7 @@ fn sqlstate<T: std::fmt::Debug>(result: Result<T, sqlx::Error>, what: &str) -> S
 const CHECK_VIOLATION: &str = "23514";
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
+const NOT_NULL_VIOLATION: &str = "23502";
 
 /// A lower-case hex SHA-256 made from one digit.
 fn hash(digit: char) -> String {
@@ -643,7 +644,7 @@ db_test! {
 db_test! {
     /// A snapshot's entries go with it; a blob that something references cannot be deleted (ADR 0062).
     async fn s1_foreign_keys_cascade_to_entries_and_guard_blobs(pool: PgPool) {
-        let ids @ (user, _, _) = user_device_game(&pool).await;
+        let ids @ (user, device, _) = user_device_game(&pool).await;
         let blob = insert_blob(&pool, user, &hash('a')).await.unwrap();
         let first = insert_snapshot(&pool, ids, "auto").await.unwrap();
         let second = insert_snapshot(&pool, ids, "auto").await.unwrap();
@@ -666,33 +667,15 @@ db_test! {
         sqlx::query("DELETE FROM save_snapshots WHERE id = $1").bind(second).execute(&pool).await.unwrap();
         assert_eq!(entries().await, 0);
 
-        // A profile picture and a completed upload guard a blob too.
-        sqlx::query("UPDATE users SET profile_picture_blob_id = $1 WHERE id = $2")
-            .bind(blob)
-            .bind(user)
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(sqlstate(delete_blob().await, "a profile picture"), FOREIGN_KEY_VIOLATION);
-        sqlx::query("UPDATE users SET profile_picture_blob_id = NULL WHERE id = $1")
-            .bind(user)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let missing = sqlx::query("UPDATE users SET profile_picture_blob_id = $1 WHERE id = $2")
-            .bind(Uuid::now_v7())
-            .bind(user)
-            .execute(&pool)
-            .await;
-        assert_eq!(sqlstate(missing, "a missing profile picture"), FOREIGN_KEY_VIOLATION);
-
+        // A completed upload guards a blob too.
         sqlx::query(
             "INSERT INTO upload_sessions
-                 (id, user_id, expected_size, expected_sha256, received_size, hash_state, status, blob_id, expires_at,
-                  created_at)
-             VALUES (gen_random_uuid(), $1, 10, $2, 10, '\\x00', 'completed', $3, now(), now())",
+                 (id, user_id, device_id, expected_size, expected_sha256, received_size, hash_state, status, blob_id,
+                  expires_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, 10, $3, 10, '\\x00', 'completed', $4, now(), now())",
         )
         .bind(user)
+        .bind(device)
         .bind(hash('a'))
         .bind(blob)
         .execute(&pool)
@@ -801,6 +784,120 @@ db_test! {
         // A day that a session from the day before reaches: no session starts on it.
         insert(([0, 0, 0, 0, 0, 3600], 0, None), "2026-01-02").await.unwrap();
         assert_eq!(sqlstate(insert(([0; 6], 0, None), "2026-01-02").await, "the same day"), UNIQUE_VIOLATION);
+    }
+}
+
+db_test! {
+    /// The S3 migration (0005): a user's current picture is one of the user's own pictures and has a time of change,
+    /// every upload has a device, and the SGDB caches refuse rows that the server's own code would never write
+    /// (ADR 0083, 0084).
+    async fn s3_constraints_refuse_bad_rows(pool: PgPool) {
+        let (alice, device, _) = user_device_game(&pool).await;
+        let bob = insert_user(&pool, "b@example.com", "bob").await.unwrap();
+
+        // The indexes of 0005 are there, and the blob column of the picture is gone with its index.
+        let indexes: BTreeSet<String> = sqlx::query_scalar(
+            "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+        for index in [
+            "profile_pictures_user_id_created_at_idx",
+            "users_profile_picture_id_idx",
+            "sgdb_images_last_used_at_idx",
+            "sgdb_images_fetched_at_idx",
+            "audit_log_action_created_at_idx",
+        ] {
+            assert!(indexes.contains(index), "{index}");
+        }
+        assert!(!indexes.contains("users_profile_picture_blob_id_idx"));
+        let blob_column: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'profile_picture_blob_id'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(blob_column, 0);
+
+        // Pictures: a known source type.
+        let picture = "INSERT INTO profile_pictures (id, user_id, source_type, created_at) VALUES ($1, $2, $3, now())";
+        let bad = sqlx::query(picture).bind(Uuid::now_v7()).bind(alice).bind("gif").execute(&pool).await;
+        assert_eq!(sqlstate(bad, "source_type"), CHECK_VIOLATION);
+        let (alices, bobs) = (Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(picture).bind(alices).bind(alice).bind("svg").execute(&pool).await.unwrap();
+        sqlx::query(picture).bind(bobs).bind(bob).bind("jpeg").execute(&pool).await.unwrap();
+
+        // The current picture: never another user's or a missing one, and only with a time of change.
+        let set = "UPDATE users SET profile_picture_id = $2, profile_picture_updated_at = $3 WHERE id = $1";
+        let now = Some(time::OffsetDateTime::now_utc());
+        let other = sqlx::query(set).bind(alice).bind(bobs).bind(now).execute(&pool).await;
+        assert_eq!(sqlstate(other, "another user's picture"), FOREIGN_KEY_VIOLATION);
+        let missing = sqlx::query(set).bind(alice).bind(Uuid::now_v7()).bind(now).execute(&pool).await;
+        assert_eq!(sqlstate(missing, "a missing picture"), FOREIGN_KEY_VIOLATION);
+        let no_time = sqlx::query(set).bind(alice).bind(alices).bind(None::<time::OffsetDateTime>).execute(&pool).await;
+        assert_eq!(sqlstate(no_time, "no time of change"), CHECK_VIOLATION);
+        sqlx::query(set).bind(alice).bind(alices).bind(now).execute(&pool).await.unwrap();
+        // A removal keeps its time.
+        sqlx::query(set).bind(bob).bind(None::<Uuid>).bind(now).execute(&pool).await.unwrap();
+        // The current picture cannot be deleted; one that is not current can.
+        let delete = "DELETE FROM profile_pictures WHERE id = $1";
+        let current = sqlx::query(delete).bind(alices).execute(&pool).await;
+        assert_eq!(sqlstate(current, "the current picture"), FOREIGN_KEY_VIOLATION);
+        sqlx::query(delete).bind(bobs).execute(&pool).await.unwrap();
+        let ghost = sqlx::query(picture).bind(Uuid::now_v7()).bind(Uuid::now_v7()).bind("png").execute(&pool).await;
+        assert_eq!(sqlstate(ghost, "a missing user"), FOREIGN_KEY_VIOLATION);
+
+        // Uploads: always from a device.
+        let upload = "INSERT INTO upload_sessions
+                (id, user_id, device_id, expected_size, expected_sha256, hash_state, status, expires_at, created_at)
+             VALUES (gen_random_uuid(), $1, $2, 10, $3, '\\x00', 'open', now() + interval '24 hours', now())";
+        let web = sqlx::query(upload).bind(alice).bind(None::<Uuid>).bind(hash('a')).execute(&pool).await;
+        assert_eq!(sqlstate(web, "an upload without a device"), NOT_NULL_VIOLATION);
+        sqlx::query(upload).bind(alice).bind(device).bind(hash('a')).execute(&pool).await.unwrap();
+
+        // The SGDB proxy cache: a search, a game or an asset list.
+        let cache = "INSERT INTO sgdb_cache (cache_key, response, fetched_at) VALUES ($1, '{}', now())";
+        for key in ["image:1", "assets", "Assets:1:icon", ""] {
+            let result = sqlx::query(cache).bind(key).execute(&pool).await;
+            assert_eq!(sqlstate(result, key), CHECK_VIOLATION, "{key}");
+        }
+        for key in ["search:hades", "game:1145", "assets:1145:icon", "assets:1145:hero"] {
+            sqlx::query(cache).bind(key).execute(&pool).await.unwrap_or_else(|error| panic!("{key}: {error}"));
+        }
+
+        // The SGDB image cache: positive IDs, an SGDB ID in range, a known kind and format, a size, a unique file.
+        let image = "INSERT INTO sgdb_images
+                (asset_id, sgdb_game_id, kind, format, size_bytes, storage_key, fetched_at, last_used_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now(), now())";
+        let key = Uuid::new_v4();
+        for (asset, game, kind, format, size) in [
+            (0_i64, 1_i64, "icon", "png", 10_i64),
+            (1, 0, "icon", "png", 10),
+            (1, 9_007_199_254_740_992, "icon", "png", 10),
+            (1, 1, "grid", "png", 10),
+            (1, 1, "icon", "ico", 10),
+            (1, 1, "icon", "png", -1),
+        ] {
+            let result = sqlx::query(image)
+                .bind(asset).bind(game).bind(kind).bind(format).bind(size).bind(key)
+                .execute(&pool)
+                .await;
+            assert_eq!(sqlstate(result, kind), CHECK_VIOLATION, "{asset} {game} {kind} {format} {size}");
+        }
+        sqlx::query(image)
+            .bind(1_i64).bind(9_007_199_254_740_991_i64).bind("hero").bind("webp").bind(0_i64).bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let same_file = sqlx::query(image)
+            .bind(2_i64).bind(1_i64).bind("icon").bind("jpeg").bind(10_i64).bind(key)
+            .execute(&pool)
+            .await;
+        assert_eq!(sqlstate(same_file, "the same storage key"), UNIQUE_VIOLATION);
     }
 }
 

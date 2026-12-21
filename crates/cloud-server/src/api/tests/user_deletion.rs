@@ -392,6 +392,10 @@ async fn owned_ids(server: &Server, user: Uuid) -> BTreeMap<&'static str, Vec<Uu
             "save_snapshots",
             "SELECT id FROM save_snapshots WHERE user_id = $1",
         ),
+        (
+            "profile_pictures",
+            "SELECT id FROM profile_pictures WHERE user_id = $1",
+        ),
     ] {
         let found: Vec<Uuid> = sqlx::query_scalar(sql)
             .bind(user)
@@ -471,7 +475,7 @@ async fn fill_every_table(
     let (one, two, alone) = (data(300, 1), data(500, 2), data(200, 3));
     server.upload_all(&tokens.access, &one).await;
     server.upload_all(&tokens.access, &two).await;
-    let picture = server.upload_all(&tokens.access, &alone).await;
+    server.upload_all(&tokens.access, &alone).await;
     let reply = server
         .commit(
             &tokens.access,
@@ -503,7 +507,7 @@ async fn fill_every_table(
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
 
-    // What no route here makes: the profile picture, an offset, an invite made and one used, an unlock that the user
+    // What no route here makes yet: the profile picture, an offset, an invite made and one used, an unlock that the user
     // holds as an admin (of Bob's game).
     let bob_game =
         sqlx::query_scalar::<_, Uuid>("SELECT id FROM user_games WHERE user_id = $1 LIMIT 1")
@@ -511,8 +515,10 @@ async fn fill_every_table(
             .fetch_one(server.pool())
             .await
             .unwrap();
+    let picture = Uuid::now_v7();
     for (sql, extra) in [
-        ("UPDATE users SET profile_picture_blob_id = $2, profile_picture_updated_at = now() WHERE id = $1", Some(picture)),
+        ("INSERT INTO profile_pictures (id, user_id, source_type, created_at) VALUES ($2, $1, 'png', now())", Some(picture)),
+        ("UPDATE users SET profile_picture_id = $2, profile_picture_updated_at = now() WHERE id = $1", Some(picture)),
         ("INSERT INTO imported_offsets (user_id, legacy_key, user_game_id, device_id, seconds, created_at)
           VALUES ($1, gen_random_uuid(), $2, (SELECT id FROM devices WHERE user_id = $1 ORDER BY id LIMIT 1), 600, now())", Some(user_game)),
         ("INSERT INTO invites (id, token_hash, created_by_user_id, role_id, expires_at, created_at)
@@ -592,7 +598,7 @@ db_test! {
 
         // The tombstone (the CHECK holds, or the update would have failed).
         let row: Tombstone = sqlx::query_as(
-            "SELECT email, username, password_hash, display_name, is_active, deleted_at IS NOT NULL, profile_picture_blob_id
+            "SELECT email, username, password_hash, display_name, is_active, deleted_at IS NOT NULL, profile_picture_id
              FROM users WHERE id = $1",
         )
         .bind(alice).fetch_one(server.pool()).await.unwrap();
@@ -618,6 +624,7 @@ db_test! {
         assert_eq!(details["invites"], 1);
         assert_eq!(details["invites_redeemed"], 1);
         assert_eq!(details["user_roles"], 1);
+        assert_eq!(details["profile_pictures"], 1);
         assert!(!purge.details.contains("alice"), "{}", purge.details);
 
         // The email and the username are free again.

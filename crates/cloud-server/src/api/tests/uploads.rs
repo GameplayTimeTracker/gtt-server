@@ -1035,9 +1035,10 @@ db_test! {
         // Bob's open upload still has to come and is larger than any volume: no room for Alice's next one.
         let bobs = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO upload_sessions (id, user_id, expected_size, expected_sha256, received_size, hash_state,
-                                          status, expires_at, created_at)
-             VALUES ($1, $2, $3, repeat('b', 64), 0, '\\x00', 'open', now() + interval '1 hour', now())",
+            "INSERT INTO upload_sessions (id, user_id, device_id, expected_size, expected_sha256, received_size,
+                                          hash_state, status, expires_at, created_at)
+             VALUES ($1, $2, (SELECT id FROM devices WHERE user_id = $2 LIMIT 1), $3, repeat('b', 64), 0, '\\x00',
+                     'open', now() + interval '1 hour', now())",
         )
         .bind(bobs)
         .bind(bob)

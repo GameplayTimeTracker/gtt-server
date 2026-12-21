@@ -303,34 +303,24 @@ db_test! {
 db_test! {
     async fn a_purge_marks_only_blobs_that_lost_their_last_reference(pool: PgPool) {
         let server = Server::uploads(pool);
-        let (alice, cookie, tokens, game) = server.alice_game().await;
-        let (shared, own, picture) = (data(10, 1), data(20, 2), data(30, 3));
+        let (_, cookie, tokens, game) = server.alice_game().await;
+        let (shared, own) = (data(10, 1), data(20, 2));
         let shared_blob = server.upload_all(&tokens.access, &shared).await;
         let own_blob = server.upload_all(&tokens.access, &own).await;
-        let picture_blob = server.upload_all(&tokens.access, &picture).await;
         let first = server
             .commit_as(&tokens.access, game, "manual", &ago(0, 2), vec![
                 file("shared.sav", &shared),
                 file("own.sav", &own),
-                file("picture.png", &picture),
             ])
             .await;
         let second = server
             .commit_as(&tokens.access, game, "manual", &ago(0, 1), vec![file("shared.sav", &shared)])
             .await;
-        sqlx::query("UPDATE users SET profile_picture_blob_id = $2 WHERE id = $1")
-            .bind(alice)
-            .bind(picture_blob)
-            .execute(server.pool())
-            .await
-            .unwrap();
-
         server.trash(first).await;
         let reply = server.post(&format!("{}:purge", snapshot_uri(first)), json!({})).session(&cookie).send().await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
         assert!(server.unreferenced(own_blob).await.is_some(), "no entry is left");
         assert_eq!(server.unreferenced(shared_blob).await, None, "the second snapshot has it");
-        assert_eq!(server.unreferenced(picture_blob).await, None, "a profile picture");
 
         // A blob that is marked already keeps its time.
         sqlx::query("UPDATE blobs SET unreferenced_since = now() - interval '2 hours' WHERE id = $1")

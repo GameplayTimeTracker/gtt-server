@@ -220,6 +220,7 @@ pub const PURGED_REFERENCES: &[(&str, &str, &str)] = &[
     ("oauth_authorization_codes", "user_id", "users"),
     ("oauth_refresh_grace", "session_id", "auth_sessions"),
     ("private_mode_periods", "user_id", "users"),
+    ("profile_pictures", "user_id", "users"),
     ("save_snapshot_entries", "blob_id", "blobs"),
     ("save_snapshot_entries", "snapshot_id", "save_snapshots"),
     ("save_snapshots", "device_id", "devices"),
@@ -232,7 +233,7 @@ pub const PURGED_REFERENCES: &[(&str, &str, &str)] = &[
     ("user_game_daily_totals", "user_id", "users"),
     ("user_games", "user_id", "users"),
     ("user_roles", "user_id", "users"),
-    ("users", "profile_picture_blob_id", "blobs"),
+    ("users", "profile_picture_id", "profile_pictures"),
 ];
 
 /// The user's user games, devices, blobs and snapshots, for the statements of [`PURGE_STEPS`]. `$1` is the user.
@@ -259,11 +260,12 @@ macro_rules! user_blobs {
 pub const PURGE_STEPS: &[(&str, &str)] = &[
     (
         "profile_pictures",
-        concat!(
-            "UPDATE users SET profile_picture_blob_id = NULL, profile_picture_updated_at = NULL
-             WHERE profile_picture_blob_id IN ",
-            user_blobs!()
-        ),
+        // The composite foreign key lets only the user's own row point at the user's pictures; NO ACTION is checked
+        // at the end of the statement, after the update has cleared it.
+        "WITH cleared AS (
+             UPDATE users SET profile_picture_id = NULL, profile_picture_updated_at = NULL WHERE id = $1
+         )
+         DELETE FROM profile_pictures WHERE user_id = $1",
     ),
     (
         "admin_save_unlocks",
@@ -451,7 +453,7 @@ pub(crate) async fn delete_rows(
     sqlx::query(
         "UPDATE users
          SET deleted_at = now(), is_active = false, email = NULL, username = NULL, password_hash = NULL,
-             display_name = NULL, profile_picture_blob_id = NULL, profile_picture_updated_at = NULL,
+             display_name = NULL, profile_picture_id = NULL, profile_picture_updated_at = NULL,
              private_mode_until = NULL, updated_at = now()
          WHERE id = $1",
     )
@@ -591,8 +593,9 @@ mod tests {
     use crate::testing::db_test;
 
     db_test! {
-        /// Every foreign key in the schema that points at `users`, `user_games`, `devices`, `blobs`, `auth_sessions`
-        /// or `save_snapshots` is in [`PURGED_REFERENCES`], and the other way round: a new one must join the purge.
+        /// Every foreign key in the schema that points at `users`, `user_games`, `devices`, `blobs`, `auth_sessions`,
+        /// `save_snapshots` or `profile_pictures` is in [`PURGED_REFERENCES`], and the other way round: a new one must
+        /// join the purge. A composite key is named by its first column (`users.profile_picture_id`).
         async fn every_foreign_key_into_purged_rows_is_handled(pool: PgPool) {
             let actual: BTreeSet<(String, String, String)> = sqlx::query_as(
                 "SELECT cl.relname::text, a.attname::text, ref.relname::text
@@ -600,9 +603,10 @@ mod tests {
                  JOIN pg_class cl ON cl.oid = c.conrelid
                  JOIN pg_class ref ON ref.oid = c.confrelid
                  JOIN pg_namespace n ON n.oid = cl.relnamespace
-                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
                  WHERE c.contype = 'f' AND n.nspname = current_schema()
-                   AND ref.relname IN ('users', 'user_games', 'devices', 'blobs', 'auth_sessions', 'save_snapshots')",
+                   AND ref.relname IN ('users', 'user_games', 'devices', 'blobs', 'auth_sessions', 'save_snapshots',
+                                       'profile_pictures')",
             )
             .fetch_all(&pool)
             .await

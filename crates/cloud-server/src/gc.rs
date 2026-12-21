@@ -5,10 +5,10 @@
 //!
 //! [`purge_snapshots`] deletes snapshots for good, in the caller's transaction: the `:purge` route and the purge job
 //! ([`purge_expired`]) share it. The entries go with their snapshot (`ON DELETE CASCADE`). Then each blob of the purged
-//! snapshots that no remaining entry references and that is not a profile picture gets `unreferenced_since = now()`,
-//! unless it has one already (so a blob that waits for GC keeps its time). The update's `NOT EXISTS` sees only what was
-//! committed when it started: a commit that references the blob at the same time can leave a referenced blob marked.
-//! GC clears such a mark (below), as [ADR 0062] accepts.
+//! snapshots that no remaining entry references gets `unreferenced_since = now()`, unless it has one already (so a
+//! blob that waits for GC keeps its time). The update's `NOT EXISTS` sees only what was committed when it started: a
+//! commit that references the blob at the same time can leave a referenced blob marked. GC clears such a mark
+//! (below), as [ADR 0062] accepts.
 //!
 //! # Blob GC
 //!
@@ -18,9 +18,9 @@
 //!    `FOR UPDATE SKIP LOCKED`. A blob that a snapshot commit has locked is skipped; a commit that comes later waits
 //!    for this transaction.
 //! 2. [`delete_unreferenced`], with new statements in the same transaction (so they see every commit that finished
-//!    before the lock): a candidate that an entry or a profile picture references gets `unreferenced_since = NULL`;
-//!    for the others, the upload rows that point at them (`completed` ones; `upload_sessions.blob_id` is NO ACTION)
-//!    are deleted, then the blob rows.
+//!    before the lock): a candidate that an entry references gets `unreferenced_since = NULL`; for the others, the
+//!    upload rows that point at them (`completed` ones; `upload_sessions.blob_id` is NO ACTION) are deleted, then the
+//!    blob rows.
 //! 3. After the commit, the files are deleted ([`BlobStore::delete_blob`]); a missing file is fine, and a file that
 //!    cannot be deleted is logged and left to the orphan sweep.
 //!
@@ -89,8 +89,7 @@ pub async fn purge_snapshots(
         sqlx::query(
             "UPDATE blobs b SET unreferenced_since = now()
              WHERE b.id = ANY($1) AND b.unreferenced_since IS NULL
-               AND NOT EXISTS (SELECT 1 FROM save_snapshot_entries e WHERE e.blob_id = b.id)
-               AND NOT EXISTS (SELECT 1 FROM users u WHERE u.profile_picture_blob_id = b.id)",
+               AND NOT EXISTS (SELECT 1 FROM save_snapshot_entries e WHERE e.blob_id = b.id)",
         )
         .bind(&blob_ids)
         .execute(&mut *conn)
@@ -195,8 +194,7 @@ pub async fn delete_unreferenced(
     let cleared: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE blobs b SET unreferenced_since = NULL
          WHERE b.id = ANY($1)
-           AND (EXISTS (SELECT 1 FROM save_snapshot_entries e WHERE e.blob_id = b.id)
-                OR EXISTS (SELECT 1 FROM users u WHERE u.profile_picture_blob_id = b.id))
+           AND EXISTS (SELECT 1 FROM save_snapshot_entries e WHERE e.blob_id = b.id)
          RETURNING b.id",
     )
     .bind(&ids)

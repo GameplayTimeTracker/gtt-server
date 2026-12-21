@@ -154,20 +154,13 @@ impl Setup {
 // GC
 
 db_test! {
-    async fn gc_deletes_old_unreferenced_blobs_and_spares_young_referenced_and_pictures(pool: PgPool) {
+    async fn gc_deletes_old_unreferenced_blobs_and_spares_young_and_referenced(pool: PgPool) {
         let setup = Setup::new(pool).await;
         let old = setup.blob(&data(10, 1)).await;
         let young = setup.blob(&data(10, 2)).await;
         let referenced = setup.blob(&data(10, 3)).await;
-        let picture = setup.blob(&data(10, 4)).await;
         setup.commit(vec![file("a.sav", &data(10, 3))]).await;
-        sqlx::query("UPDATE users SET profile_picture_blob_id = $2 WHERE id = $1")
-            .bind(setup.user)
-            .bind(picture)
-            .execute(setup.pool())
-            .await
-            .unwrap();
-        for blob in [old, referenced, picture] {
+        for blob in [old, referenced] {
             setup.mark(blob, "25 hours").await;
         }
         let old_key = setup.storage_key(old).await;
@@ -184,18 +177,16 @@ db_test! {
         assert_eq!(upload_rows(old).await, 1, "the completed upload row");
 
         let report = gc::collect_garbage(setup.pool(), setup.store(), GRACE).await.unwrap();
-        assert_eq!(report, GcReport { deleted: 1, cleared: 2 });
+        assert_eq!(report, GcReport { deleted: 1, cleared: 1 });
         assert!(!setup.row_exists(old).await);
         assert!(!setup.file_exists(old_key).await);
         assert_eq!(upload_rows(old).await, 0);
         // Young: within the grace period, untouched.
         assert!(setup.server.blob_row(young).await.unreferenced_since.is_some());
         assert!(setup.file_exists(setup.storage_key(young).await).await);
-        // Referenced and the picture: kept, their marks cleared.
-        for blob in [referenced, picture] {
-            assert_eq!(setup.server.blob_row(blob).await.unreferenced_since, None);
-            assert!(setup.file_exists(setup.storage_key(blob).await).await);
-        }
+        // Referenced: kept, its mark cleared.
+        assert_eq!(setup.server.blob_row(referenced).await.unreferenced_since, None);
+        assert!(setup.file_exists(setup.storage_key(referenced).await).await);
 
         // A shorter grace period (tests only) takes the young one too.
         let young_key = setup.storage_key(young).await;

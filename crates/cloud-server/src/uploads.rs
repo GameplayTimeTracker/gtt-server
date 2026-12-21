@@ -183,9 +183,9 @@ mod tests {
     ) -> Uuid {
         let id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO upload_sessions (id, user_id, expected_size, expected_sha256, hash_state, status, blob_id,
-                                          expires_at, created_at)
-             VALUES ($1, $2, 10, repeat('a', 64), '\\x00', $3, NULL,
+            "INSERT INTO upload_sessions (id, user_id, device_id, expected_size, expected_sha256, hash_state, status,
+                                          blob_id, expires_at, created_at)
+             VALUES ($1, $2, (SELECT id FROM devices WHERE user_id = $2), 10, repeat('a', 64), '\\x00', $3, NULL,
                      now() + make_interval(hours => $5), now() + make_interval(hours => $4))",
         )
         .bind(id)
@@ -199,6 +199,7 @@ mod tests {
         id
     }
 
+    /// A user with a device, which every upload has.
     async fn user(pool: &PgPool) -> Uuid {
         let id = Uuid::now_v7();
         sqlx::query(
@@ -210,6 +211,11 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO devices (id, user_id, name, created_at) VALUES (gen_random_uuid(), $1, 'PC', now())")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
         id
     }
 
