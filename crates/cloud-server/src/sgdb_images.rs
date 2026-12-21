@@ -155,30 +155,23 @@ impl ImageFiles {
         .await
     }
 
-    /// The bytes of an image file, if its length is `expected`. A file of another length is
-    /// [`io::ErrorKind::InvalidData`].
-    pub async fn read(self: &Arc<Self>, storage_key: Uuid, expected: u64) -> io::Result<Bytes> {
-        let path = self.path(storage_key);
-        blocking(move || {
-            let file = fs::File::open(&path)?;
-            let len = file.metadata()?.len();
-            if len != expected || len > MAX_IMAGE_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the file has {len} bytes, its row says {expected}"),
-                ));
-            }
-            let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-            io::Read::read_to_end(&mut io::Read::take(file, len), &mut bytes)?;
-            if bytes.len() as u64 != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the file changed while it was read",
-                ));
-            }
-            Ok(Bytes::from(bytes))
-        })
-        .await
+    /// An image file, opened for reading, if its length is `expected` (and at most [`MAX_IMAGE_BYTES`]). A file of
+    /// another length is [`io::ErrorKind::InvalidData`]. The caller streams it, reading at most `expected` bytes; a
+    /// file that shrinks meanwhile ends the body with an error ([`crate::downloads::stream_body`]).
+    pub async fn open_image(
+        &self,
+        storage_key: Uuid,
+        expected: u64,
+    ) -> io::Result<tokio::fs::File> {
+        let file = tokio::fs::File::open(self.path(storage_key)).await?;
+        let len = file.metadata().await?.len();
+        if len != expected || len > MAX_IMAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the file has {len} bytes, its row says {expected}"),
+            ));
+        }
+        Ok(file)
     }
 
     /// Deletes an image file. `false` when there was none.
@@ -531,9 +524,14 @@ mod tests {
             fs::read_dir(temp.path().join("tmp/sgdb")).unwrap().count(),
             0
         );
-        assert_eq!(&files.read(key, 5).await.unwrap()[..], b"image");
+        let mut read = Vec::new();
+        let mut file = files.open_image(key, 5).await.unwrap();
+        tokio::io::AsyncReadExt::read_to_end(&mut file, &mut read)
+            .await
+            .unwrap();
+        assert_eq!(read, b"image");
         assert_eq!(
-            files.read(key, 6).await.unwrap_err().kind(),
+            files.open_image(key, 6).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         let listed = files.list().await.unwrap();
@@ -542,7 +540,7 @@ mod tests {
         assert!(files.delete(key).await.unwrap());
         assert!(!files.delete(key).await.unwrap());
         assert_eq!(
-            files.read(key, 5).await.unwrap_err().kind(),
+            files.open_image(key, 5).await.unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
     }

@@ -16,7 +16,7 @@
 //! An upload is checked in this order, the cheap checks first: the crop query (`422` with
 //! `crop: validation.invalid_body`), the `Content-Type` (`415`), the body (`413`, `408`), the magic number and the
 //! header's size ([`pictures::check_input`]: `415`, `422`), then a conversion slot (`503 pictures.busy`) and the
-//! conversion (`422`). The files go into place before the transaction; a failed transaction deletes them, and the
+//! conversion in a worker process ([`pictures::worker`]: `422`, also when it is killed at its deadline). The files go into place before the transaction; a failed transaction deletes them, and the
 //! folders of the pictures it evicted are deleted after the commit ([`crate::pictures::store`]).
 //!
 //! The image route serves a picture to its owner, and to a cookie session while it is the current picture of an active
@@ -43,7 +43,7 @@ use crate::{
     auth::{AuthAny, AuthAnyWith, CanUpload},
     downloads::DOWNLOAD_CSP,
     error::{ApiError, FieldError},
-    hardening::PICTURE_UPLOAD_LIMIT,
+    hardening::{Cacheable, PICTURE_UPLOAD_LIMIT},
     pictures::{self, SourceType, rows},
 };
 
@@ -249,5 +249,8 @@ pub async fn image(
         header::CACHE_CONTROL,
         HeaderValue::from_static(PICTURE_CACHE_CONTROL),
     );
-    Ok((headers, bytes).into_response())
+    let mut response = (headers, bytes).into_response();
+    // Only this answer keeps its `Cache-Control`; every error is `no-store` ([`Cacheable`]).
+    response.extensions_mut().insert(Cacheable);
+    Ok(response)
 }

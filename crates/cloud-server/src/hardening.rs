@@ -3,9 +3,10 @@
 //! - [`finish_response`] runs on every response, from the outermost middleware ([`crate::request_context::layer`]),
 //!   so it also covers the 404, 405, 408, 413 and 429 answers that no handler wrote. It adds the CSP (unless the
 //!   handler set one: the downloads, [ADR 0063]), `nosniff`, `Referrer-Policy`, HSTS over TLS,
-//!   `Cache-Control: no-store` under `/api/` (unless the handler set one: the pictures, [ADR 0083], and the SGDB
-//!   images, [ADR 0084]), and turns a plain-text 413 or 408 into the JSON error shape. No route
-//!   sends CORS headers, and nothing here adds them.
+//!   `Cache-Control: no-store` on every answer under `/api/` (only a successful answer that carries the
+//!   [`Cacheable`] marker keeps its handler's `Cache-Control`: the pictures, [ADR 0083], and the SGDB images,
+//!   [ADR 0084]), and turns a plain-text 413 or 408 into the JSON error shape. No route sends CORS headers, and nothing
+//!   here adds them.
 //! - [`BODY_LIMIT`] is the body size limit of every route, [`REQUEST_BODY_TIMEOUT`] and [`REQUEST_TIMEOUT`] the
 //!   request timeouts of [ADR 0042]: see [`crate::app`] for the layers. [`DOWNLOAD_STALL_TIMEOUT`] is the stall
 //!   timeout of a download body ([ADR 0063]).
@@ -209,7 +210,12 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The site's CSP. A response whose handler set its own CSP keeps it ([`finish_response`]).
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; object-src 'none'; \
+///
+/// `img-src` allows `blob:`: the crop step of a picture upload shows the chosen file through an object URL
+/// (`URL.createObjectURL`), which the browser never sends anywhere ([ADR 0087]). `data:` is for the inline icons.
+///
+/// [ADR 0087]: ../../../docs/decisions/0087-the-s3-web-ui.md
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; \
      base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
 
@@ -222,6 +228,8 @@ pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000";
 /// [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
 pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response {
     let mut response = plain_errors_as_json(response);
+    let status = response.status();
+    let extensions_cacheable = response.extensions().get::<Cacheable>().is_some();
     let headers = response.headers_mut();
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
         headers.insert(
@@ -243,15 +251,24 @@ pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response 
             HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
         );
     }
-    // API answers hold personal data. The web UI's files keep their own cache headers. A `Cache-Control` that the
-    // handler set stays: a picture never changes behind its ID, so its route sends `private, max-age=31536000,
-    // immutable` ([ADR 0083]), and the SGDB images send `private, max-age=86400` ([ADR 0084]); every other API
-    // handler that sets one sends `no-store`.
-    if is_api && !headers.contains_key(header::CACHE_CONTROL) {
+    // API answers hold personal data. The web UI's files keep their own cache headers. Only a successful answer that
+    // its handler marked [`Cacheable`] keeps the handler's `Cache-Control`: a picture never changes behind its ID, so
+    // its route sends `private, max-age=31536000, immutable` ([ADR 0083]), and the SGDB images send
+    // `private, max-age=86400` ([ADR 0084]). Every other API answer, every error included, is `no-store`, whatever a
+    // handler or a layer set.
+    let cacheable = status.is_success() && extensions_cacheable;
+    if is_api && !(cacheable && headers.contains_key(header::CACHE_CONTROL)) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
 }
+
+/// The marker of an API answer whose `Cache-Control` [`finish_response`] keeps: a response extension that only the
+/// picture route ([`crate::api::pictures::image`]) and the SGDB image routes ([`crate::api::sgdb`]) set, on their
+/// `200` answers. It never leaves the server (an extension is not a header), so no client and no other handler can
+/// make an answer cacheable by accident.
+#[derive(Debug, Clone, Copy)]
+pub struct Cacheable;
 
 /// A `413` or `408` that is not already JSON becomes `413 request.too_large` or `408 request.timeout` in the API's
 /// error shape. The plain 413s come from axum
@@ -400,34 +417,67 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_control_that_the_handler_set_is_kept_and_any_other_api_answer_gets_no_store() {
+    fn only_a_successful_answer_marked_cacheable_keeps_its_cache_control() {
         let cache = |response: &Response| {
             response
                 .headers()
                 .get(header::CACHE_CONTROL)
                 .map(|value| value.to_str().unwrap().to_owned())
         };
-        let plain = finish_response(StatusCode::OK.into_response(), false, true);
-        assert_eq!(cache(&plain).as_deref(), Some("no-store"));
-        let picture = finish_response(
-            (
+        let with = |status: StatusCode, marked: bool| {
+            let mut response = (
+                status,
                 [(
                     header::CACHE_CONTROL,
                     "private, max-age=31536000, immutable",
                 )],
                 "webp",
             )
-                .into_response(),
-            false,
-            true,
-        );
+                .into_response();
+            if marked {
+                response.extensions_mut().insert(Cacheable);
+            }
+            finish_response(response, false, true)
+        };
+        let plain = finish_response(StatusCode::OK.into_response(), false, true);
+        assert_eq!(cache(&plain).as_deref(), Some("no-store"));
         assert_eq!(
-            cache(&picture).as_deref(),
+            cache(&with(StatusCode::OK, true)).as_deref(),
             Some("private, max-age=31536000, immutable")
         );
-        // Outside `/api/` the layer adds none.
+        // A handler's header without the marker, or an error with it, is `no-store`.
+        assert_eq!(
+            cache(&with(StatusCode::OK, false)).as_deref(),
+            Some("no-store")
+        );
+        for status in [
+            StatusCode::NOT_FOUND,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::NOT_MODIFIED,
+        ] {
+            assert_eq!(
+                cache(&with(status, true)).as_deref(),
+                Some("no-store"),
+                "{status}"
+            );
+        }
+        // The marker alone adds nothing: `no-store`.
+        let mut marked = StatusCode::OK.into_response();
+        marked.extensions_mut().insert(Cacheable);
+        assert_eq!(
+            cache(&finish_response(marked, false, true)).as_deref(),
+            Some("no-store")
+        );
+        // Outside `/api/` the layer adds none and keeps the web UI's own.
         let page = finish_response(StatusCode::OK.into_response(), false, false);
         assert_eq!(cache(&page), None);
+        let asset = finish_response(
+            ([(header::CACHE_CONTROL, "no-cache")], "html").into_response(),
+            false,
+            false,
+        );
+        assert_eq!(cache(&asset).as_deref(), Some("no-cache"));
     }
 
     #[test]

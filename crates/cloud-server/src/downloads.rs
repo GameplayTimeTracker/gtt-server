@@ -268,7 +268,7 @@ async fn send_reader(
         sender.send(chunk.freeze()).await?;
     }
     if sent != expected {
-        return Err(anyhow::anyhow!("the blob file ended after {sent} of {expected} bytes").into());
+        return Err(anyhow::anyhow!("the file gave {sent} of {expected} bytes").into());
     }
     Ok(())
 }
@@ -277,15 +277,29 @@ async fn send_reader(
 /// until it ends. `blob_id` names it in the log.
 pub fn blob_body(
     stall: Duration,
-    mut reader: BlobReader,
+    reader: BlobReader,
     len: u64,
     slot: DownloadSlot,
     blob_id: Uuid,
 ) -> Body {
-    let (sender, body) = channel(stall, Some(slot), Some(len));
+    stream_body(stall, reader, len, Some(slot), "blob", blob_id)
+}
+
+/// A body of exactly `len` bytes of `reader`, produced in its own task through the channel with its stall timeout
+/// ([`channel`]); the task holds `slot`, if any, until it ends. `what` and `id` name it in the log. A reader that
+/// yields fewer or more bytes ends the body with an error.
+pub fn stream_body(
+    stall: Duration,
+    mut reader: impl AsyncRead + Send + Unpin + 'static,
+    len: u64,
+    slot: Option<DownloadSlot>,
+    what: &'static str,
+    id: Uuid,
+) -> Body {
+    let (sender, body) = channel(stall, slot, Some(len));
     tokio::spawn(async move {
         let result = send_reader(&mut reader, len, &sender).await;
-        finish(sender, result, "blob", blob_id);
+        finish(sender, result, what, id);
     });
     body
 }

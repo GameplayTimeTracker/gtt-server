@@ -14,8 +14,13 @@
 //!   fetched through single-flight per asset ID and the upstream limit; the `sgdb` client checks the host allowlist,
 //!   the `Content-Type`, the magic number and the 10 MiB cap, and the proxy keeps only PNG, JPEG and WebP by the
 //!   format found in the bytes. The bytes are served as fetched ([ADR 0081]).
-//! - **The per-user limit** of the asset and image routes is spent only by a request that misses the cache, once per
-//!   request ([`Charge`]); search and game lookup spend it on every request (in the routes).
+//! - **The per-user limit** of the asset and image routes is spent only by a miss: one unit for each upstream call that
+//!   the request may make (an asset list, a download), so one image request spends at most three ([`Charge`]). A
+//!   request that runs out of it midway is `429 rate_limited` with `Retry-After`. Search and game lookup spend one
+//!   unit on every request (in the routes).
+//! - **A hit** is streamed from its file ([`ImageBody::Cached`]): the length is checked against the row first, and
+//!   the body goes through the download channel with its stall timeout ([`crate::downloads::stream_body`]), so a hit
+//!   never holds the whole image in memory.
 //! - **Single-flight.** Concurrent misses of one key share one upstream request: the first one runs it, the others
 //!   wait for its result ([`Flights`]). The one that runs it reads the cache once more first, so a request that missed
 //!   just before another one stored the row costs no upstream request either.
@@ -38,7 +43,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -278,28 +283,58 @@ impl CachedAsset {
     }
 }
 
-/// An image to serve: the bytes as fetched and the format found in them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An image to serve: its bytes and the format found in them when it was fetched.
+#[derive(Debug)]
 pub struct Image {
     pub format: StoredFormat,
-    pub bytes: Bytes,
+    /// The exact length of the body.
+    pub len: u64,
+    pub body: ImageBody,
 }
 
-/// The per-user limit of a request to the asset and image routes ([ADR 0082]): spent once, and only when the
-/// request misses the cache. A request that finds everything cached costs nothing.
+/// Where the bytes of an [`Image`] come from.
+#[derive(Debug)]
+pub enum ImageBody {
+    /// Fetched by this request (or the single-flight it joined): in memory already.
+    Fetched(Bytes),
+    /// A hit: the open file, whose length was checked against its row. The route streams it.
+    Cached {
+        file: tokio::fs::File,
+        storage_key: Uuid,
+    },
+}
+
+/// A downloaded image, shared by the callers of one single-flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FetchedImage {
+    format: StoredFormat,
+    bytes: Bytes,
+}
+
+impl From<FetchedImage> for Image {
+    fn from(image: FetchedImage) -> Self {
+        Self {
+            format: image.format,
+            len: image.bytes.len() as u64,
+            body: ImageBody::Fetched(image.bytes),
+        }
+    }
+}
+
+/// The per-user limit of a request to the asset and image routes ([ADR 0082]): one unit for each miss, that is each
+/// upstream call that the request may make (an asset list, a download), spent before it joins the single-flight. A
+/// request that finds everything cached costs nothing.
 ///
 /// [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
 pub struct Charge<'a> {
     check: Box<dyn Fn() -> Result<(), ApiError> + Send + Sync + 'a>,
-    spent: AtomicBool,
 }
 
 impl<'a> Charge<'a> {
-    /// A charge that runs `check` (the user's limit) on the first miss.
+    /// A charge that runs `check` (one unit of the user's limit) on every miss.
     pub fn new(check: impl Fn() -> Result<(), ApiError> + Send + Sync + 'a) -> Self {
         Self {
             check: Box::new(check),
-            spent: AtomicBool::new(false),
         }
     }
 
@@ -308,11 +343,8 @@ impl<'a> Charge<'a> {
         Self::new(|| Ok(()))
     }
 
-    /// Spends the limit, unless this request did already.
+    /// Spends one unit of the limit.
     fn spend(&self) -> Result<(), ProxyError> {
-        if self.spent.swap(true, Ordering::SeqCst) {
-            return Ok(());
-        }
         (self.check)().map_err(|error| match error {
             ApiError::RateLimited { retry_after_secs } => {
                 ProxyError::RateLimited { retry_after_secs }
@@ -447,7 +479,8 @@ pub struct SgdbProxy {
     db: PgPool,
     images: ImageCache,
     flights: Flights<Cached>,
-    image_flights: Flights<Image>,
+    /// `None`: the leader found the image cached after all; the callers open the file themselves.
+    image_flights: Flights<Option<FetchedImage>>,
     gate: UpstreamGate,
     stats: Stats,
 }
@@ -691,7 +724,8 @@ impl SgdbProxy {
         self.fetch_image(sgdb_id, asset, charge).await
     }
 
-    /// The cached image of an asset of this game, if its row is within the TTL and its file is whole. Sets
+    /// The cached image of an asset of this game, if its row is within the TTL and its file has the row's length: the
+    /// file is opened, not read ([`ImageBody::Cached`]). Sets
     /// `last_used_at` when it is more than [`sgdb_images::TOUCH_AFTER`] old. A row whose file is missing or of
     /// another size is deleted, so the miss that follows can store the image again.
     async fn cached_image(&self, sgdb_id: u64, asset_id: u64) -> Result<Option<Image>, ProxyError> {
@@ -713,8 +747,8 @@ impl SgdbProxy {
             return Ok(None);
         };
         let size = u64::try_from(size).unwrap_or(0);
-        let bytes = match self.images.files.read(storage_key, size).await {
-            Ok(bytes) => bytes,
+        let file = match self.images.files.open_image(storage_key, size).await {
+            Ok(file) => file,
             Err(error)
                 if matches!(
                     error.kind(),
@@ -746,11 +780,15 @@ impl SgdbProxy {
             .execute(&self.db)
             .await?;
         }
-        Ok(Some(Image { format, bytes }))
+        Ok(Some(Image {
+            format,
+            len: size,
+            body: ImageBody::Cached { file, storage_key },
+        }))
     }
 
-    /// A miss: spends `charge`, then fetches the image through single-flight per asset ID and the upstream limit,
-    /// stores it and evicts when the cache is over its cap.
+    /// A miss: spends one unit of `charge`, then fetches the image through single-flight per asset ID and the upstream
+    /// limit, stores it and evicts when the cache is over its cap.
     async fn fetch_image(
         &self,
         sgdb_id: u64,
@@ -758,10 +796,12 @@ impl SgdbProxy {
         charge: &Charge<'_>,
     ) -> Result<Image, ProxyError> {
         charge.spend()?;
-        self.image_flights
+        let fetched = self
+            .image_flights
             .run(&format!("image:{}", asset.id), || async {
-                if let Some(hit) = self.cached_image(sgdb_id, asset.id).await? {
-                    return Ok(hit);
+                if self.cached_image(sgdb_id, asset.id).await?.is_some() {
+                    // Another request stored it meanwhile; every caller opens the file itself.
+                    return Ok(None);
                 }
                 let listed = asset.to_sgdb(sgdb_id);
                 let image = self
@@ -781,7 +821,7 @@ impl SgdbProxy {
                         if downloaded.bytes.len() as u64 > sgdb_images::MAX_IMAGE_BYTES {
                             return Err(ProxyError::Upstream);
                         }
-                        Ok(Image {
+                        Ok(FetchedImage {
                             format,
                             bytes: Bytes::from(downloaded.bytes),
                         })
@@ -790,9 +830,17 @@ impl SgdbProxy {
                 if self.store_image(sgdb_id, asset, &image).await? {
                     self.evict_if_full().await;
                 }
-                Ok(image)
+                Ok(Some(image))
             })
-            .await
+            .await?;
+        match fetched {
+            Some(image) => Ok(image.into()),
+            // Evicted again between the two reads: rare; the client may try again.
+            None => self
+                .cached_image(sgdb_id, asset.id)
+                .await?
+                .ok_or(ProxyError::Upstream),
+        }
     }
 
     /// Writes the file and its row. A fresh row that another replica inserted first wins, and the new file is
@@ -802,7 +850,7 @@ impl SgdbProxy {
         &self,
         sgdb_id: u64,
         asset: &CachedAsset,
-        image: &Image,
+        image: &FetchedImage,
     ) -> Result<bool, ProxyError> {
         let files = &self.images.files;
         let storage_key = files
@@ -832,7 +880,7 @@ impl SgdbProxy {
         &self,
         sgdb_id: u64,
         asset: &CachedAsset,
-        image: &Image,
+        image: &FetchedImage,
         storage_key: Uuid,
     ) -> Result<Stored, sqlx::Error> {
         let mut tx = self.db.begin().await?;

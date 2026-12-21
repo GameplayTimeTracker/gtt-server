@@ -893,6 +893,58 @@ db_test! {
 }
 
 db_test! {
+    /// Only a `200` of the picture route and of the SGDB image routes is cacheable; every error of those routes, and
+    /// every answer of any other API route, is `no-store`.
+    async fn only_successful_picture_and_sgdb_images_are_cacheable(pool: PgPool) {
+        let fake = super::sgdb::FakeSgdb::new();
+        let server = super::sgdb::server_with(pool, &fake, None);
+        let (_, cookie) = server.logged_in("alice@example.com", "alice").await;
+        let auth = Auth::Cookie(&cookie);
+        let (id, _) = server.uploaded(auth, png(RED), "image/png").await;
+        let cache = |headers: &HeaderMap| headers[header::CACHE_CONTROL].to_str().unwrap().to_owned();
+
+        let picture = server.image(Some(auth), &id.to_string(), "64").await;
+        assert_eq!(picture.status, StatusCode::OK);
+        assert_eq!(cache(&picture.headers), "private, max-age=31536000, immutable");
+        let icon = server.get("/api/v1/sgdb/games/5254/image?kind=icon").session(&cookie).send_raw().await;
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(cache(icon.headers()), "private, max-age=86400");
+        // Served from the cache this time: the same headers.
+        let hit = server.get("/api/v1/sgdb/games/5254/image?kind=icon").session(&cookie).send_raw().await;
+        assert_eq!(hit.status(), StatusCode::OK);
+        assert_eq!(cache(hit.headers()), "private, max-age=86400");
+
+        // The errors of the same routes.
+        for (what, status, headers) in [
+            ("an unknown picture", server.image(Some(auth), &Uuid::now_v7().to_string(), "64").await),
+            ("a size that does not exist", server.image(Some(auth), &id.to_string(), "65").await),
+            ("no session", server.image(None, &id.to_string(), "64").await),
+        ].map(|(what, fetched)| (what, fetched.status, fetched.headers)) {
+            assert!(!status.is_success(), "{what}: {status}");
+            assert_eq!(cache(&headers), "no-store", "{what}");
+        }
+        for uri in [
+            "/api/v1/sgdb/games/0/image?kind=icon",
+            "/api/v1/sgdb/games/5254/image?kind=frame",
+            "/api/v1/sgdb/games/5254/assets/1/image",
+        ] {
+            let reply = server.get(uri).session(&cookie).send_raw().await;
+            assert!(!reply.status().is_success(), "{uri}: {}", reply.status());
+            assert_eq!(cache(reply.headers()), "no-store", "{uri}");
+        }
+        let anonymous = server.get("/api/v1/sgdb/games/5254/image?kind=icon").send_raw().await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(cache(anonymous.headers()), "no-store");
+        // Any other API answer.
+        for uri in [PICTURES, "/api/v1/me", "/api/v1/server-info", "/api/v1/sgdb/games/5254/assets?kind=icon"] {
+            let reply = server.get(uri).session(&cookie).send_raw().await;
+            assert_eq!(reply.status(), StatusCode::OK, "{uri}");
+            assert_eq!(cache(reply.headers()), "no-store", "{uri}");
+        }
+    }
+}
+
+db_test! {
     async fn a_picture_has_its_headers_and_a_cache_lifetime(pool: PgPool) {
         let server = pictures_server(pool);
         let (_, cookie) = server.logged_in("alice@example.com", "alice").await;

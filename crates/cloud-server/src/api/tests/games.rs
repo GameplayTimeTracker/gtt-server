@@ -546,6 +546,53 @@ db_test! {
 }
 
 db_test! {
+    /// ADR 0085: the target of a merge keeps its own name. The source's SGDB ID moved to it, so a verifier that checked
+    /// the target would give it the merged game's name from SGDB; the target is left alone.
+    async fn the_verifier_never_renames_the_target_of_a_merge(pool: PgPool) {
+        let fake = FakeSgdb::new();
+        let server = server_with(pool.clone(), &fake, None);
+        let game = |sgdb: u64, name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                match games::find_or_create_game(&pool, Lookup::Off, None, sgdb, name).await.unwrap() {
+                    CatalogGame::Game(id) => id,
+                    CatalogGame::Unknown => panic!("{sgdb} is a valid ID"),
+                }
+            }
+        };
+        let target = game(10, "The target's own name").await;
+        let source = game(11, "Source").await;
+        let other = game(12, "Other").await;
+        let mut tx = pool.begin().await.unwrap();
+        crate::catalog::merge(&mut tx, source, target).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let proxy = Arc::clone(server.state.sgdb().unwrap());
+        // Only the unrelated game is checked: the source is merged, the target is a merge target.
+        assert_eq!(
+            games::verify_unverified(&pool, &proxy).await.unwrap(),
+            VerifyReport { verified: 1, unknown: 0, stopped: false }
+        );
+        assert_eq!(fake.calls(), 1);
+        let row = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, bool)>("SELECT name, verified_at IS NOT NULL FROM games WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(row(target).await, ("The target's own name".to_owned(), false));
+        assert_eq!(row(other).await, ("Hades".to_owned(), true));
+        // Later runs leave it alone too.
+        assert_eq!(games::verify_unverified(&pool, &proxy).await.unwrap(), VerifyReport::default());
+        assert_eq!(row(target).await, ("The target's own name".to_owned(), false));
+    }
+}
+
+db_test! {
     async fn a_squatted_row_becomes_verified_with_sgdbs_name_and_the_user_keeps_theirs(pool: PgPool) {
         let fake = FakeSgdb::new();
         let server = server_with(pool.clone(), &fake, None);

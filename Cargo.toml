@@ -60,11 +60,15 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 # The upload chunks that the blob store writes (crate::storage). Already in the tree through axum.
 bytes = "1.12.2"
 # The free and total space of the data volume (`statvfs`) for the blob store and the disk-full check (ADR 0061),
-# without unsafe code. The `fs` feature only. Already in the lock file through tempfile (a dev-dependency).
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+# and the resource limits (`setrlimit`) of the picture worker process, without unsafe code. The `fs` and `process`
+# features only. Already in the lock file through tempfile (a dev-dependency).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 # The CRC-32 of each file in the snapshot archive (ADR 0063, crate::downloads::archive). Already in the lock file
 # through zip (a dev-dependency).
 crc32fast = "1.5.6"
+# Inflates the zlib-compressed JPEG fixtures of the picture worker test (crates/cloud-server/tests). Already in the tree
+# through png.
+fdeflate = "0.3.7"
 # Reads the archives back in the download tests. No default features: the archive is stored, not compressed.
 zip = { version = "9.7.3", default-features = false }
 # Profile pictures (ADR 0083). `image` decodes the raster inputs: no default features, so no AVIF, GIF or other

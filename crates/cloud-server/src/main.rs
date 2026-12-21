@@ -11,6 +11,10 @@
 //! ```
 //!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
+//!
+//! The hidden command `convert-picture` is the picture conversion worker that the server starts as its own child
+//! (`cloud_server::pictures::worker`). It is not in the usage text. It runs before anything else: no Tokio runtime,
+//! no log subscriber, no config and no environment variable; it reads stdin and writes stdout only.
 
 use std::{env, ffi::OsString, num::NonZeroUsize, process::ExitCode, sync::Arc, time::Duration};
 
@@ -18,7 +22,7 @@ use anyhow::Context;
 use cloud_server::{
     AppState, Config, Embedded, Hasher, LocalBlobStore, app,
     config::{self, bind_from_env},
-    db, healthcheck, reset_password, rollup, server, warn_about_config,
+    db, healthcheck, pictures, reset_password, rollup, server, warn_about_config,
 };
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -34,6 +38,8 @@ enum Command {
     ResetPassword(String),
     /// All users, or the one named.
     RebuildTotals(Option<String>),
+    /// The picture conversion worker: hidden, started by the server itself.
+    ConvertPicture,
 }
 
 /// Reads the command line without the program name. The error is the text for stderr.
@@ -42,6 +48,7 @@ fn parse_command(mut args: impl Iterator<Item = OsString>) -> Result<Command, St
         None => return Ok(Command::Serve),
         Some(arg) if arg == "serve" => Command::Serve,
         Some(arg) if arg == "healthcheck" => Command::Healthcheck,
+        Some(arg) if arg == pictures::worker::COMMAND => Command::ConvertPicture,
         Some(arg) if arg == "reset-password" => match args.next() {
             Some(who) => match who.into_string() {
                 Ok(who) if !who.trim().is_empty() => Command::ResetPassword(who),
@@ -80,20 +87,33 @@ fn parse_command(mut args: impl Iterator<Item = OsString>) -> Result<Command, St
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<ExitCode> {
-    match parse_command(env::args_os().skip(1)) {
-        Ok(Command::Serve) => {
+fn main() -> anyhow::Result<ExitCode> {
+    let command = match parse_command(env::args_os().skip(1)) {
+        // The worker first, on this thread: no runtime, no config, no log (see the module docs).
+        Ok(Command::ConvertPicture) => return Ok(pictures::worker::run_child()),
+        Ok(command) => command,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the Tokio runtime")?
+        .block_on(run(command))
+}
+
+async fn run(command: Command) -> anyhow::Result<ExitCode> {
+    match command {
+        Command::Serve => {
             serve().await?;
             Ok(ExitCode::SUCCESS)
         }
-        Ok(Command::Healthcheck) => Ok(run_healthcheck().await),
-        Ok(Command::ResetPassword(who)) => Ok(run_reset_password(&who).await),
-        Ok(Command::RebuildTotals(who)) => Ok(run_rebuild_totals(who.as_deref()).await),
-        Err(usage) => {
-            eprintln!("{usage}");
-            Ok(ExitCode::from(2))
-        }
+        Command::Healthcheck => Ok(run_healthcheck().await),
+        Command::ResetPassword(who) => Ok(run_reset_password(&who).await),
+        Command::RebuildTotals(who) => Ok(run_rebuild_totals(who.as_deref()).await),
+        Command::ConvertPicture => Ok(pictures::worker::run_child()),
     }
 }
 
@@ -290,6 +310,14 @@ mod tests {
     #[test]
     fn healthcheck_is_a_command() {
         assert_eq!(parse(&["healthcheck"]), Ok(Command::Healthcheck));
+    }
+
+    #[test]
+    fn the_picture_worker_is_a_hidden_command_without_arguments() {
+        assert_eq!(parse(&["convert-picture"]), Ok(Command::ConvertPicture));
+        assert!(!USAGE.contains("convert-picture"));
+        let text = parse(&["convert-picture", "x"]).unwrap_err();
+        assert!(text.contains(USAGE), "{text}");
     }
 
     #[test]

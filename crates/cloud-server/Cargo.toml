@@ -30,7 +30,8 @@ hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "
 ipnet.workspace = true
 protocol.workspace = true
 rust-embed.workspace = true
-# The blob store's statvfs (crate::storage). The server is Linux only.
+# The blob store's statvfs (crate::storage) and the picture worker's limits (crate::pictures::worker). The server is
+# Linux only.
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -45,8 +46,8 @@ subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
 # `io-util`: the healthcheck reads and writes a plain TCP stream. `fs`: the blob store reads blob files
-# (crate::storage).
-tokio = { workspace = true, features = ["net", "io-util", "fs"] }
+# (crate::storage). `process`: the picture worker process (crate::pictures::worker).
+tokio = { workspace = true, features = ["net", "io-util", "fs", "process"] }
 # `Service`: the accept loop calls the router's make-service (`crate::server`).
 tower.workspace = true
 tower-http = { workspace = true, features = ["timeout", "trace"] }
@@ -58,6 +59,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fdeflate.workspace = true
 specta-serde.workspace = true
 specta-typescript.workspace = true
 tempfile.workspace = true

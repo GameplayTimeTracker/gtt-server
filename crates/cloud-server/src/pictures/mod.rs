@@ -12,17 +12,22 @@
 //!
 //! # The conversion
 //!
-//! [`ConversionSlots::convert`] runs [`convert_blocking`] on the blocking pool in one of 2 slots per replica. A request
-//! waits 10 s at most for a slot (`503 pictures.busy`, `Retry-After: 5`), then 10 s at most for the result
-//! (`422 pictures.invalid`). The thread keeps its slot until it ends, even when the request gave up on it, because a
-//! decoder or `resvg` cannot be cancelled: a slow input never starts more work than the slots allow.
+//! [`ConversionSlots::convert`] runs [`convert_blocking`] in a child process ([`worker`]) in one of 2 slots per replica.
+//! A request waits 10 s at most for a slot (`503 pictures.busy`, `Retry-After: 5`). The child has 10 s of CPU time and
+//! 1 GiB of address space; after 10 s of wall-clock time the parent kills it (`422 pictures.invalid`), and a child that
+//! ends by a signal or with a non-zero status is `422` too. The slot is held until the child is gone, even when the
+//! request gave up on it meanwhile, so a slow input never runs more work than the slots allow, and never for longer
+//! than the deadline. (A decoder or `resvg` cannot be cancelled inside a process; a process can be killed.)
 //!
 //! - **Rasters** ([`convert`]): decoded with `image::Limits` (8192 a side, 320 MiB), the first frame of an animation,
-//!   the EXIF orientation applied. Only the crop square is cut out of the decoded image (mapped back through the
-//!   orientation first), so the large picture is never rotated or converted whole; the square becomes RGBA with 8
-//!   bits a channel and is scaled to 512 pixels with Lanczos3.
-//! - **SVG** ([`svg`]): no DOCTYPE, at most 64 levels and 10 000 elements, no external or embedded image, no font;
-//!   only the crop square is rendered, straight into a 512 by 512 pixmap.
+//!   the EXIF orientation applied. Only the crop square is read out of the decoded image, through a view (mapped back
+//!   through the orientation first), and scaled to 512 pixels with Lanczos3 in the decoded pixel type; only then is
+//!   it oriented and made RGBA with 8 bits a channel, so the large picture is never copied, rotated or converted
+//!   whole. A 16-bit image of the largest sizes is over the allocation limit: `422`.
+//! - **SVG** ([`svg`]): no DOCTYPE; at most 64 levels and 10 000 elements as written, 10 000 elements with every
+//!   `use` copied out, and 10 000 nodes in `usvg`'s tree (each counted before the next step); `usvg`'s own depth limit
+//!   of 64 on its tree; no external or embedded image, no font; only the crop square is rendered, straight into a 512
+//!   by 512 pixmap. The time of the drawing is bounded only by the worker's limits.
 //! - The 256, 128 and 64 pixel sizes are scaled from the 512 one with Lanczos3. Scaling works on premultiplied alpha,
 //!   so a transparent edge gets no dark or coloured fringe. Each size is encoded as lossy WebP at quality 80 with its
 //!   alpha channel ([`webp`]). No metadata is kept.
@@ -47,6 +52,7 @@ pub mod rows;
 pub mod store;
 pub mod svg;
 pub mod webp;
+pub mod worker;
 
 use std::{sync::Arc, time::Duration};
 
@@ -59,6 +65,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 
 pub use store::PictureStore;
+pub use worker::Worker;
 
 use crate::error::ApiError;
 
@@ -68,7 +75,8 @@ use crate::error::ApiError;
 pub const CONVERSION_SLOTS: usize = 2;
 /// How long a request waits for a conversion slot before `503 pictures.busy`.
 pub const CONVERSION_SLOT_WAIT: Duration = Duration::from_secs(10);
-/// How long a request waits for its conversion before `422 pictures.invalid`.
+/// How long a conversion may take, on the wall clock, before its worker is killed and the request gets
+/// `422 pictures.invalid`.
 pub const CONVERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What an upload was, for the `source_type` column: the log and the admin's view only.
@@ -176,7 +184,7 @@ pub struct Converted {
 }
 
 /// The whole conversion of one upload, on the calling thread: [`check_input`] again, then the decoding or the
-/// rendering, the crop, the sizes and the WebP files. Runs on the blocking pool ([`ConversionSlots::convert`]).
+/// rendering, the crop, the sizes and the WebP files. Runs in the worker process ([`worker::run_child`]).
 pub fn convert_blocking(
     source: SourceType,
     bytes: &[u8],
@@ -198,27 +206,43 @@ pub struct ConversionSlots {
     semaphore: Arc<Semaphore>,
     wait: Duration,
     timeout: Duration,
+    worker: Worker,
 }
 
 impl Default for ConversionSlots {
-    /// [`CONVERSION_SLOTS`], [`CONVERSION_SLOT_WAIT`], [`CONVERSION_TIMEOUT`].
+    /// [`CONVERSION_SLOTS`], [`CONVERSION_SLOT_WAIT`], [`CONVERSION_TIMEOUT`], and the worker of
+    /// [`ConversionSlots::new`].
     fn default() -> Self {
         Self::new(CONVERSION_SLOTS, CONVERSION_SLOT_WAIT, CONVERSION_TIMEOUT)
     }
 }
 
 impl ConversionSlots {
-    /// `total` slots; a request waits `wait` for one and then `timeout` for its result.
+    /// `total` slots; a request waits `wait` for one and then `timeout` for its result. The worker is this program
+    /// ([`Worker::current_exe`]); in the library's own tests the conversion runs in the test process
+    /// (`Worker::InProcess`), as the test harness cannot be a worker.
     pub fn new(total: usize, wait: Duration, timeout: Duration) -> Self {
+        #[cfg(not(test))]
+        let worker = Worker::current_exe();
+        #[cfg(test)]
+        let worker = Worker::InProcess;
         Self {
             semaphore: Arc::new(Semaphore::new(total)),
             wait,
             timeout,
+            worker,
         }
     }
 
+    /// The same slots with another worker: the worker tests run the built `cloud-server` binary.
+    pub fn with_worker(mut self, worker: Worker) -> Self {
+        self.worker = worker;
+        self
+    }
+
     /// Converts an upload that passed [`check_input`] in a slot. `503 pictures.busy` without a slot in time,
-    /// `422 pictures.invalid` for a bad input or a conversion that takes too long.
+    /// `422 pictures.invalid` for a bad input or a conversion that takes too long, and `500` when the worker cannot
+    /// be started.
     pub async fn convert(
         &self,
         source: SourceType,
@@ -229,6 +253,56 @@ impl ConversionSlots {
             .await
             .map_err(|_| ApiError::PicturesBusy)?
             .map_err(ApiError::internal)?;
+        let program = match &self.worker {
+            Worker::Process(program) => program.clone(),
+            #[cfg(test)]
+            Worker::InProcess => return self.convert_in_process(permit, source, bytes, crop).await,
+        };
+        let deadline = self.timeout;
+        // The task owns the slot and the child: the slot is free only once the child is gone, even if this request is
+        // dropped meanwhile.
+        let task = tokio::spawn(async move {
+            let result = worker::convert(&program, source, &bytes, crop, deadline).await;
+            drop(permit);
+            result
+        });
+        let result = task.await.map_err(|error| {
+            ApiError::internal(anyhow::anyhow!("the picture worker task failed: {error}"))
+        })?;
+        match result {
+            Ok(converted) => Ok(converted),
+            Err(worker::WorkerError::Refused(error)) => Err(error.into()),
+            Err(worker::WorkerError::TimedOut) => {
+                tracing::info!(
+                    source = source.as_str(),
+                    "a picture conversion took too long; its worker was killed"
+                );
+                Err(ApiError::PicturesInvalid)
+            }
+            Err(worker::WorkerError::Failed(reason)) => {
+                tracing::info!(
+                    source = source.as_str(),
+                    reason,
+                    "a picture worker ended without an answer"
+                );
+                Err(ApiError::PicturesInvalid)
+            }
+            Err(worker::WorkerError::Spawn(error)) => Err(ApiError::internal(anyhow::anyhow!(
+                "cannot start the picture worker: {error}"
+            ))),
+        }
+    }
+
+    /// The conversion on the blocking pool of this process, for the library's tests: the thread keeps the slot until
+    /// it ends.
+    #[cfg(test)]
+    async fn convert_in_process(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        source: SourceType,
+        bytes: Bytes,
+        crop: Option<PictureCrop>,
+    ) -> Result<Converted, ApiError> {
         let task = tokio::task::spawn_blocking(move || {
             // The slot lives as long as the work, whether the request still waits for it or not.
             let _permit = permit;
@@ -260,9 +334,8 @@ impl ConversionSlots {
         self.semaphore.clone().acquire_owned().await.unwrap()
     }
 
-    /// The free slots, for tests.
-    #[cfg(test)]
-    pub(crate) fn available(&self) -> usize {
+    /// The free slots.
+    pub fn available(&self) -> usize {
         self.semaphore.available_permits()
     }
 }

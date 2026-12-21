@@ -114,7 +114,7 @@ fn assert_security_headers(answer: &Answer, what: &str) {
 fn the_csp_is_the_one_of_the_docs() {
     assert_eq!(
         CONTENT_SECURITY_POLICY,
-        "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
+        "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
          form-action 'self'"
     );
 }

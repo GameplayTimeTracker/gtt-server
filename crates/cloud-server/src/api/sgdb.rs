@@ -9,10 +9,13 @@
 //!
 //! - Without a server key: `404 sgdb.disabled` (after the auth check).
 //! - 30 requests a minute per user, burst 10: `429 rate_limited`. Search and game lookup count every request, cache
-//!   hits included; the asset and image routes count only a request that misses the cache, once ([ADR 0082]).
+//!   hits included; the asset and image routes count only misses, one unit for each upstream call (an asset list or a
+//!   download) that the request may make, so one image request spends up to three. A request that runs out midway is
+//!   `429 rate_limited` with `Retry-After`; the lists it fetched stay cached.
 //! - An image is served as fetched ([ADR 0081]): `Content-Type` from the format found in the bytes (`image/png`,
-//!   `image/jpeg` or `image/webp`), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
-//!   `Cache-Control: private, max-age=86400`. An error answer keeps `no-store`.
+//!   `image/jpeg` or `image/webp`), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, its
+//!   `Content-Length` and `Cache-Control: private, max-age=86400` (with the [`Cacheable`] marker). An error answer is
+//!   `no-store`. A cached image is streamed from its file with the download stall timeout.
 //! - `kind`: `icon` or `hero`; missing is `422` with `{ "kind": "validation.required" }`, anything else
 //!   `validation.invalid_body`.
 //! - `term`: 1 to 100 characters after trim, no control characters. Missing or blank is `validation.required`, too
@@ -33,18 +36,21 @@ use std::sync::Arc;
 
 use axum::{
     Json,
+    body::Body,
     extract::{Path, RawQuery, State},
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
 };
 use protocol::{MAX_SGDB_ID, SGDB_TERM_MAX_CHARS, SgdbAssetKind, SgdbAssets, SgdbGame};
+use tokio::io::AsyncReadExt;
 
 use crate::{
     AppState,
     auth::AuthAny,
-    downloads::DOWNLOAD_CSP,
+    downloads::{self, DOWNLOAD_CSP},
     error::{ApiError, FieldError},
-    sgdb_proxy::{Charge, Image, SgdbProxy},
+    hardening::{Cacheable, DOWNLOAD_STALL_TIMEOUT},
+    sgdb_proxy::{Charge, Image, ImageBody, SgdbProxy},
 };
 
 /// The `Cache-Control` of an image: the bytes of an asset ID do not change, a day keeps a removed asset off a screen
@@ -65,7 +71,7 @@ fn proxy_on_miss(state: &AppState) -> Result<Arc<SgdbProxy>, ApiError> {
     state.sgdb().cloned().ok_or(ApiError::SgdbDisabled)
 }
 
-/// The caller's per-user limit, spent by the first miss of the request.
+/// The caller's per-user limit: one unit for each miss of the request.
 fn charge<'a>(state: &'a AppState, caller: &AuthAny) -> Charge<'a> {
     let user_id = caller.user().id;
     Charge::new(move || state.limits().check_sgdb(user_id))
@@ -95,30 +101,43 @@ fn kind(query: Option<&str>) -> Result<SgdbAssetKind, ApiError> {
     }
 }
 
-/// An image as fetched, with its exact type and the headers of [`IMAGE_CACHE_CONTROL`].
+/// An image as fetched, with its exact type and the headers of [`IMAGE_CACHE_CONTROL`]. A cached image is streamed from
+/// its open file.
 fn image_response(image: Image) -> Response {
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static(image.format.mime()),
-            ),
-            (
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            ),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static(DOWNLOAD_CSP),
-            ),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(IMAGE_CACHE_CONTROL),
-            ),
-        ],
-        image.bytes,
-    )
-        .into_response()
+    let headers = [
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(image.format.mime()),
+        ),
+        (
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(DOWNLOAD_CSP),
+        ),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(IMAGE_CACHE_CONTROL),
+        ),
+        (header::CONTENT_LENGTH, HeaderValue::from(image.len)),
+    ];
+    let body = match image.body {
+        ImageBody::Fetched(bytes) => Body::from(bytes),
+        ImageBody::Cached { file, storage_key } => downloads::stream_body(
+            DOWNLOAD_STALL_TIMEOUT,
+            file.take(image.len),
+            image.len,
+            None,
+            "sgdb image",
+            storage_key,
+        ),
+    };
+    let mut response = (headers, body).into_response();
+    // Only this answer keeps its `Cache-Control`; every error is `no-store` ([`Cacheable`]).
+    response.extensions_mut().insert(Cacheable);
+    response
 }
 
 /// The checked `term` of the query string.

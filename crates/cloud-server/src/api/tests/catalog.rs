@@ -513,6 +513,55 @@ db_test! {
     }
 }
 
+db_test! {
+    /// An admin's unlock of the surviving user game was confirmed for its own saves, not for the snapshots that the
+    /// fold moves into it: the fold ends it, with the folded one's. An unlock of a user game that only moves, or of
+    /// one that the merge does not fold, stays.
+    async fn a_fold_ends_the_admin_unlocks_of_both_user_games(pool: PgPool) {
+        let server = Server::new(pool);
+        let pool = server.pool().clone();
+        let (root, admin) = server.admin().await;
+        let (alice, alices) = server.with_device("alice").await;
+        let (bob, bobs) = server.with_device("bob").await;
+        let (_, carols) = server.with_device("carol").await;
+        let (_, alice_t) = server.map_sgdb(&alices.access, 4001, "Celeste").await;
+        let (_, alice_s) = server.map_sgdb(&alices.access, 4002, "Celeste (PC)").await;
+        let (_, bob_s) = server.map_sgdb(&bobs.access, 4002, "Celeste").await;
+        let (_, carol_t) = server.map_sgdb(&carols.access, 4001, "Celeste").await;
+        for user_game in [alice_t, alice_s, bob_s, carol_t] {
+            sqlx::query(
+                "INSERT INTO admin_save_unlocks (id, admin_user_id, user_game_id, expires_at, created_at)
+                 VALUES ($1, $2, $3, now() + interval '15 minutes', now())",
+            )
+            .bind(Uuid::now_v7()).bind(root).bind(user_game).execute(&pool).await.unwrap();
+        }
+        let (target, source) = (server.game_of(alice_t).await.unwrap(), server.game_of(alice_s).await.unwrap());
+        let reply = server.merge(&admin, source, target).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        assert_eq!(reply.json["user_games_folded"], 1);
+        assert_eq!(reply.json["user_games_moved"], 1);
+        let unlocked = |user_game: Uuid| server.count_of("SELECT count(*) FROM admin_save_unlocks WHERE user_game_id = $1", user_game);
+        assert_eq!(unlocked(alice_t).await, 0, "the surviving user game");
+        assert_eq!(unlocked(alice_s).await, 0, "the folded user game");
+        assert_eq!(unlocked(bob_s).await, 1, "a user game that only moved");
+        assert_eq!(unlocked(carol_t).await, 1, "a user game of the target without a fold");
+        // The admin's list shows Alice's user game locked again; Bob's stays unlocked.
+        let unlock_of = |user: Uuid, user_game: Uuid| {
+            let server = &server;
+            let admin = &admin;
+            async move {
+                let reply = server.get(&format!("/api/v1/admin/users/{user}/user-games")).session(admin).send().await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+                let row = reply.json["user_games"].as_array().unwrap().iter().find(|row| row["id"] == json!(user_game)).cloned();
+                row.unwrap()["unlock_expires_at"].clone()
+            }
+        };
+        assert_eq!(unlock_of(alice, alice_t).await, Value::Null);
+        assert!(unlock_of(bob, bob_s).await.is_string());
+        check_consistency(&pool, "after the merge").await;
+    }
+}
+
 /// The NOTIFY payloads of the presence channel, until `count` arrived.
 async fn presence_events(listener: &mut PgListener, count: usize) -> Vec<Envelope> {
     let mut events = Vec::new();

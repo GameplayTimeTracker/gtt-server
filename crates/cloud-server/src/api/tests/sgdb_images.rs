@@ -272,6 +272,42 @@ db_test! {
 }
 
 db_test! {
+    /// A hit is streamed from its file, whose length must be the row's: a large file comes whole and in order, and a
+    /// file of another length is a miss that fetches the image again.
+    async fn a_hit_is_streamed_from_its_file_after_a_length_check(pool: PgPool) {
+        let fake = FakeSgdb::new();
+        let server = server_with(pool, &fake, fast_gate());
+        let (_, cookie) = server.logged_in("alice@example.com", "alice").await;
+        let asset = id(GAME, asset::ICON_PNG);
+        // 3 MiB and a bit: many chunks of the download channel.
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend((0..3 * 1024 * 1024 + 7).map(|i: u32| (i % 251) as u8));
+        let key = server.image_files().write(Bytes::from(bytes.clone())).await.unwrap();
+        sqlx::query(
+            "INSERT INTO sgdb_images (asset_id, sgdb_game_id, kind, format, size_bytes, storage_key, fetched_at, last_used_at)
+             VALUES ($1, $2, 'icon', 'png', $3, $4, now(), now())",
+        )
+        .bind(asset as i64)
+        .bind(GAME as i64)
+        .bind(bytes.len() as i64)
+        .bind(key)
+        .execute(server.pool())
+        .await
+        .unwrap();
+        server.sgdb_image(&asset_uri(GAME, asset), &cookie).await.assert_image("image/png", &bytes);
+        assert_eq!(fake.calls(), 0);
+
+        // A longer file than its row: never served; the row goes and the image is fetched again.
+        let path = server.image_files().path(key);
+        let mut longer = bytes.clone();
+        longer.push(0);
+        std::fs::write(&path, &longer).unwrap();
+        server.sgdb_image(&asset_uri(GAME, asset), &cookie).await.assert_image("image/png", &fake_image(asset).1);
+        assert_eq!(fake.downloads(), 1);
+    }
+}
+
+db_test! {
     async fn an_asset_that_is_in_no_list_of_the_game_is_404_without_a_download(pool: PgPool) {
         let fake = FakeSgdb::new();
         let server = server_with(pool, &fake, fast_gate());
@@ -438,30 +474,41 @@ db_test! {
 }
 
 db_test! {
-    async fn only_misses_spend_the_users_sgdb_limit(pool: PgPool) {
+    /// Only misses spend the user's SGDB limit: one unit for each upstream call that a request may make (an asset list,
+    /// a download), so one image request spends up to three.
+    async fn only_misses_spend_the_users_sgdb_limit_one_unit_per_upstream_call(pool: PgPool) {
         let fake = FakeSgdb::new();
         let server = server_with(pool, &fake, fast_gate());
         let (_, alice) = server.logged_in("alice@example.com", "alice").await;
         let (_, bob) = server.logged_in("bob@example.com", "bob").await;
+        assert_eq!(SGDB_PER_USER_BURST, 10);
 
-        // One miss of a list and an image costs one request.
+        // The best icon of a game: its icon list and the download, 2 units (8 left).
         let first = format!("/api/v1/sgdb/games/{GAME}/image?kind=icon");
         server.sgdb_image(&first, &alice).await.assert_image("image/png", &fake_image(id(GAME, asset::ICON_BEST)).1);
+        assert_eq!((fake.lists(), fake.downloads()), (1, 1));
         // Hits cost nothing, however many.
         for _ in 0..3 * SGDB_PER_USER_BURST {
             assert_eq!(server.sgdb_image(&first, &alice).await.status, StatusCode::OK);
             assert_eq!(server.get(&format!("/api/v1/sgdb/games/{GAME}/assets?kind=icon")).session(&alice).send().await.status, StatusCode::OK);
         }
-        // Misses do: nine more games fit the burst, the next one is refused before any upstream call.
-        for game in 1..SGDB_PER_USER_BURST as u64 {
+        // The best hero of three more games: 2 units each (2 left).
+        for game in 1..=3 {
             let reply = server.sgdb_image(&format!("/api/v1/sgdb/games/{game}/image?kind=hero"), &alice).await;
             assert_eq!(reply.status, StatusCode::OK, "{game}: {}", reply.json());
         }
-        let calls = fake.calls();
-        let refused = server.sgdb_image("/api/v1/sgdb/games/99/image?kind=hero", &alice).await;
-        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(refused.json()["code"], "rate_limited");
+        assert_eq!((fake.lists(), fake.downloads()), (4, 4));
+        // A hero by its asset ID needs the icon list, the hero list and the download: the third unit is refused,
+        // after the two lists and before the download.
+        let hero = asset_uri(4, id(4, asset::HERO_JPEG));
+        let refused = server.sgdb_image(&hero, &alice).await;
+        refused.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         assert!(refused.headers.get(header::RETRY_AFTER).is_some());
+        assert_eq!((fake.lists(), fake.downloads()), (6, 4));
+        // Nothing left: a new game is refused before any upstream call.
+        let calls = fake.calls();
+        server.sgdb_image("/api/v1/sgdb/games/99/image?kind=hero", &alice).await
+            .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         server.get("/api/v1/sgdb/games/99/assets?kind=icon").session(&alice).send().await
             .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         assert_eq!(fake.calls(), calls);
@@ -471,8 +518,10 @@ db_test! {
         // Search and game lookup still count every request.
         server.get("/api/v1/sgdb/games/5").session(&alice).send().await
             .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        // One unit later, the refused hero costs only its download: its lists are cached.
         server.clock().advance(Duration::from_secs(2));
-        assert_eq!(server.sgdb_image("/api/v1/sgdb/games/99/image?kind=hero", &alice).await.status, StatusCode::OK);
+        server.sgdb_image(&hero, &alice).await.assert_image("image/jpeg", &fake_image(id(4, asset::HERO_JPEG)).1);
+        assert_eq!((fake.lists(), fake.downloads()), (7, 6));
     }
 }
 

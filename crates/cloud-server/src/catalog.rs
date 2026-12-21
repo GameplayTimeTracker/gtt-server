@@ -34,6 +34,9 @@
 //!      live session of both, the one with the later `started_at` stays (the target's on a tie) and the other is
 //!      deleted, with an `end` when the feed could have shown it ([`presence::end_sessions`]).
 //!    - its admin save unlocks and its rollup rows are deleted, then the user game itself.
+//!    - the admin save unlocks of the surviving user game are deleted too: an unlock was confirmed for that user game's
+//!      saves, not for the folded snapshots that now belong to it, so an admin needs a new unlock (with its
+//!      confirmation) to read them.
 //! 5. **The rollup**: every moved user game and every surviving user game of a fold is recomputed for every day
 //!    ([`rollup::recompute_user_game`]), so overlapping time counts once and `game_id` is right.
 //! 6. **Presence**: a `start` for every public live session that now shows the target ([`presence::announce_sessions`]),
@@ -349,6 +352,8 @@ pub(crate) enum FoldStep {
     Move,
     /// Deletes the rows of the folded user games, `$1`.
     Delete,
+    /// Deletes the rows of the folded user games, `$1`, and of the surviving ones, `$2`.
+    DeleteBoth,
     /// Runs on its own in [`merge`]: the sessions (before the user game locks) and the live sessions (after the
     /// conflicts).
     Own,
@@ -379,8 +384,8 @@ pub(crate) const FOLD_STEPS: &[(&str, FoldStep, &str)] = &[
     ),
     (
         "admin_save_unlocks",
-        FoldStep::Delete,
-        "DELETE FROM admin_save_unlocks WHERE user_game_id = ANY($1)",
+        FoldStep::DeleteBoth,
+        "DELETE FROM admin_save_unlocks WHERE user_game_id = ANY($1) OR user_game_id = ANY($2)",
     ),
     (
         "user_game_daily_totals",
@@ -476,7 +481,7 @@ pub async fn merge(
         for &(_, step, sql) in FOLD_STEPS {
             match step {
                 FoldStep::Own => {}
-                FoldStep::Move => {
+                FoldStep::Move | FoldStep::DeleteBoth => {
                     sqlx::query(sql)
                         .bind(&folded)
                         .bind(&kept)

@@ -335,20 +335,31 @@ fn catalog_year(year: Option<i32>) -> Option<i32> {
     year.filter(|year| (1..=9999).contains(year))
 }
 
+/// The condition on `games g` that keeps the target of a catalog merge out of the verifier ([ADR 0085]: the target
+/// keeps its own name). A macro, so `concat!` can build static SQL.
+///
+/// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
+macro_rules! not_a_merge_target {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM games m WHERE m.merged_into_game_id = g.id)"
+    };
+}
+
 /// Marks an unverified catalog row verified with SGDB's name and release year, over the ones it was made with. A
-/// row that is verified already, or merged, is left as it is.
+/// row that is verified already, merged, or the target of a merge (`not_a_merge_target!`) is left as it is.
 ///
 /// The `UPDATE` locks the row, so it waits for a catalog merge that holds it ([`crate::catalog`]) and then checks its
-/// condition again on the row as the merge left it: a source that was merged meanwhile is not renamed. Its SGDB ID
-/// moved to the target, which keeps its own name and verification, and the next run checks the target if it is
-/// unverified ([ADR 0085]).
+/// condition again on the row as the merge left it: a source that was merged meanwhile is not renamed, and neither is
+/// the target, which keeps its own name, release year and verification ([ADR 0085]). The SGDB IDs that moved to the
+/// target would otherwise give it the name of the merged game.
 ///
 /// [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
 async fn mark_verified(pool: &PgPool, game_id: Uuid, game: &SgdbGame) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE games SET verified_at = now(), name = $2, release_year = $3, updated_at = now()
-         WHERE id = $1 AND verified_at IS NULL AND merged_into_game_id IS NULL",
-    )
+    sqlx::query(concat!(
+        "UPDATE games g SET verified_at = now(), name = $2, release_year = $3, updated_at = now()
+         WHERE g.id = $1 AND g.verified_at IS NULL AND g.merged_into_game_id IS NULL AND ",
+        not_a_merge_target!()
+    ))
     .bind(game_id)
     .bind(catalog_name(&game.name))
     .bind(catalog_year(game.release_year))
@@ -646,7 +657,8 @@ pub struct VerifyReport {
     pub stopped: bool,
 }
 
-/// Checks up to [`VERIFY_BATCH`] unverified catalog rows through the proxy, the least recently checked first. Found:
+/// Checks up to [`VERIFY_BATCH`] unverified catalog rows through the proxy, the least recently checked first. The
+/// target of a catalog merge is never checked: it keeps its own name (`not_a_merge_target!`). Found:
 /// `verified_at` is set, and the name and release year become SGDB's ([`mark_verified`]); the users' user games keep
 /// their names. SGDB does not know it: logged,
 /// the row stays unverified and goes to the back of the queue. The proxy cannot answer: the run stops.
@@ -654,13 +666,14 @@ pub async fn verify_unverified(
     pool: &PgPool,
     proxy: &SgdbProxy,
 ) -> Result<VerifyReport, sqlx::Error> {
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(concat!(
         "SELECT g.id, e.external_id FROM games g
          JOIN game_external_ids e ON e.game_id = g.id AND e.provider = 'sgdb'
-         WHERE g.verified_at IS NULL AND g.merged_into_game_id IS NULL
-         ORDER BY coalesce(g.updated_at, g.created_at), g.id
+         WHERE g.verified_at IS NULL AND g.merged_into_game_id IS NULL AND ",
+        not_a_merge_target!(),
+        " ORDER BY coalesce(g.updated_at, g.created_at), g.id
          LIMIT $1",
-    )
+    ))
     .bind(VERIFY_BATCH)
     .fetch_all(pool)
     .await?;

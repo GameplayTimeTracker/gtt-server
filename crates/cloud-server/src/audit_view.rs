@@ -260,13 +260,13 @@ pub const BOM: &str = "\u{feff}";
 /// The header row of the export, with its line ending.
 pub const CSV_HEADER: &str = "\"time\",\"action\",\"actor_id\",\"actor\",\"target_type\",\"target_id\",\"target\",\"ip\",\"details\"\r\n";
 
-/// A quoted CSV cell: `"` doubled, and a leading `'` when the text starts with `=`, `+`, `-`, `@`, a tab or a
-/// carriage return, so that a spreadsheet app reads text, not a formula (OWASP, [ADR 0086]).
+/// A quoted CSV cell: `"` doubled, and a leading `'` when the text starts with `=`, `+`, `-`, `@`, a tab, a
+/// carriage return or a line feed, so that a spreadsheet app reads text, not a formula (OWASP, [ADR 0086]).
 ///
 /// [ADR 0086]: ../../../docs/decisions/0086-the-audit-log-view-and-its-csv-export.md
 pub fn push_cell(out: &mut String, text: &str) {
     out.push('"');
-    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
         out.push('\'');
     }
     for c in text.chars() {
@@ -401,11 +401,13 @@ mod tests {
         assert_eq!(cell("plain"), "\"plain\"");
         assert_eq!(cell(""), "\"\"");
         assert_eq!(cell("say \"hi\""), "\"say \"\"hi\"\"\"");
-        for lead in ["=", "+", "-", "@", "\t", "\r"] {
+        for lead in ["=", "+", "-", "@", "\t", "\r", "\n"] {
             assert_eq!(cell(&format!("{lead}x")), format!("\"'{lead}x\""));
         }
         assert_eq!(cell("a=b"), "\"a=b\"");
         assert_eq!(cell("'=x"), "\"'=x\"");
         assert_eq!(cell("line\r\nbreak"), "\"line\r\nbreak\"");
+        // A line feed first: a spreadsheet app could read the next line as a formula.
+        assert_eq!(cell("\n=1+1"), "\"'\n=1+1\"");
     }
 }

@@ -5,8 +5,10 @@
 use std::io::Cursor;
 
 use image::{
-    DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage,
-    imageops::FilterType, metadata::Orientation,
+    DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgba,
+    RgbaImage,
+    imageops::{self, FilterType},
+    metadata::Orientation,
 };
 use protocol::{PICTURE_MAX_SIDE, PictureCrop, PictureSize};
 
@@ -117,6 +119,17 @@ fn swaps_sides(orientation: Orientation) -> bool {
 }
 
 /// Decodes a raster and returns the crop square scaled to [`LARGEST`] pixels, premultiplied. See the module docs.
+///
+/// Memory: the decoded image is the one large buffer. The crop square is read through a view of it
+/// ([`imageops::crop_imm`]), scaled straight to [`LARGEST`] in the decoded pixel type, and only the small result is
+/// oriented and made RGBA with 8 bits a channel. An image with alpha is premultiplied in place first, only inside the
+/// square. The scaling's own buffer is the square's width by [`LARGEST`] rows of 32-bit float RGBA (64 MiB for a side
+/// of 8192). The decoder's working memory (zune-jpeg's coefficients of a progressive JPEG, say) is not counted by
+/// [`MAX_DECODE_ALLOC`]; the worker process's address space limit bounds it ([`super::worker`]).
+///
+/// A 16-bit image takes twice the bytes of an 8-bit one, so [`MAX_DECODE_ALLOC`] refuses the largest ones (an 8192 by
+/// 8192 RGB PNG with 16 bits a channel needs 384 MiB): `422 pictures.invalid`. That is accepted: such a file is rare
+/// as a profile picture, and the browser can send it smaller.
 pub fn raster_square(
     source: SourceType,
     bytes: &[u8],
@@ -144,12 +157,84 @@ pub fn raster_square(
     };
     let square = fit_crop(shown_width, shown_height, crop);
     let (x, y) = stored_origin(orientation, width, height, square);
-    let mut part = image.crop_imm(x, y, square.size, square.size);
-    drop(image);
-    part.apply_orientation(orientation);
-    let mut part = part.into_rgba8();
-    premultiply(&mut part);
-    Ok(scale(&part, LARGEST))
+    let mut largest = scaled_square(
+        image,
+        Square {
+            x,
+            y,
+            size: square.size,
+        },
+    );
+    // A square stays a square: orienting the small one is the same as orienting the large one first.
+    largest.apply_orientation(orientation);
+    Ok(largest.into_rgba8())
+}
+
+/// The square `square` of `image` (in stored pixels), scaled to [`LARGEST`] with Lanczos3, premultiplied, in the
+/// decoded pixel type where it can be. See [`raster_square`].
+fn scaled_square(image: DynamicImage, square: Square) -> DynamicImage {
+    let Square { x, y, size } = square;
+    macro_rules! scaled {
+        ($buffer:expr, $variant:path) => {
+            $variant(imageops::resize(
+                &*imageops::crop_imm(&$buffer, x, y, size, size),
+                LARGEST,
+                LARGEST,
+                FilterType::Lanczos3,
+            ))
+        };
+    }
+    match image {
+        DynamicImage::ImageLuma8(buffer) => scaled!(buffer, DynamicImage::ImageLuma8),
+        DynamicImage::ImageRgb8(buffer) => scaled!(buffer, DynamicImage::ImageRgb8),
+        DynamicImage::ImageLuma16(buffer) => scaled!(buffer, DynamicImage::ImageLuma16),
+        DynamicImage::ImageRgb16(buffer) => scaled!(buffer, DynamicImage::ImageRgb16),
+        DynamicImage::ImageRgb32F(buffer) => scaled!(buffer, DynamicImage::ImageRgb32F),
+        DynamicImage::ImageLumaA8(mut buffer) => {
+            premultiply_square(&mut buffer, square);
+            scaled!(buffer, DynamicImage::ImageLumaA8)
+        }
+        DynamicImage::ImageRgba8(mut buffer) => {
+            premultiply_square(&mut buffer, square);
+            scaled!(buffer, DynamicImage::ImageRgba8)
+        }
+        // 16-bit or float with alpha (PNG only, and small enough for the allocation limit): the square becomes RGBA
+        // with 8 bits a channel first, a copy of the square only.
+        other => {
+            let mut part = other.crop_imm(x, y, size, size).into_rgba8();
+            drop(other);
+            premultiply(&mut part);
+            DynamicImage::ImageRgba8(scale(&part, LARGEST))
+        }
+    }
+}
+
+/// Straight alpha to premultiplied, in place, for the pixels of `square` only. The alpha is the last channel.
+fn premultiply_square<P: Pixel<Subpixel = u8>>(
+    image: &mut ImageBuffer<P, Vec<u8>>,
+    square: Square,
+) {
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let width = image.width() as usize;
+    let (x, y, size) = (square.x as usize, square.y as usize, square.size as usize);
+    let raw: &mut [u8] = image;
+    for row in y..y + size {
+        let start = (row * width + x) * channels;
+        for pixel in raw[start..start + size * channels].chunks_exact_mut(channels) {
+            premultiply_pixel(pixel);
+        }
+    }
+}
+
+/// One pixel of 8-bit channels, the alpha last, from straight to premultiplied alpha.
+fn premultiply_pixel(pixel: &mut [u8]) {
+    let Some((&mut alpha, colors)) = pixel.split_last_mut() else {
+        return;
+    };
+    let alpha = u16::from(alpha);
+    for channel in colors {
+        *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+    }
 }
 
 /// Scales a square to `side` pixels with Lanczos3 (the same image when it has that size already).
@@ -164,10 +249,7 @@ pub fn scale(image: &RgbaImage, side: u32) -> RgbaImage {
 /// Straight alpha to premultiplied, in place.
 pub fn premultiply(image: &mut RgbaImage) {
     for Rgba(pixel) in image.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-        }
+        premultiply_pixel(pixel);
     }
 }
 

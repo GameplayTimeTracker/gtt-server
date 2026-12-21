@@ -167,7 +167,8 @@ pub async fn user_games(
 
 /// `POST /api/v1/admin/user-games/{id}/unlock {confirmation}` (`files.read_any`) → `201 { expires_at }`. See the
 /// module docs. The user game is read `FOR KEY SHARE`: a catalog merge that folds it holds its row, so the unlock
-/// either commits first (and the merge deletes it with the user game) or waits and then finds no user game (`404`).
+/// either commits first (and the merge deletes it: a fold ends the unlocks of the folded and of the surviving user
+/// game) or waits and then finds no user game (`404`), or the surviving one with the folded snapshots in it.
 pub async fn unlock(
     State(state): State<AppState>,
     context: RequestContext,
