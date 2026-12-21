@@ -5,6 +5,8 @@ import { computed, onMounted, ref } from 'vue'
 import type { UserGameDetail } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getUserGame } from '../api/endpoints'
+import GameHero from '../components/GameHero.vue'
+import GameIcon from '../components/GameIcon.vue'
 import GameStatsPanel from '../components/GameStatsPanel.vue'
 import PageHeading from '../components/PageHeading.vue'
 import RankingPanel from '../components/RankingPanel.vue'
@@ -45,7 +47,11 @@ onMounted(async () => {
 <template>
   <NotFoundPage v-if="missing" />
   <section v-else class="page">
-    <PageHeading>{{ detail?.user_game.display_name ?? 'Game' }}</PageHeading>
+    <GameHero v-if="detail" :sgdb-id="detail.user_game.sgdb_id" />
+    <div class="game-title">
+      <GameIcon v-if="detail" :sgdb-id="detail.user_game.sgdb_id" :size="48" />
+      <PageHeading>{{ detail?.user_game.display_name ?? 'Game' }}</PageHeading>
+    </div>
     <p>
       <RouterLink to="games">All games</RouterLink>
       <template v-if="detail">
@@ -110,6 +116,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.game-title {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .total {
   margin: 0;
   font-size: 1.5rem;

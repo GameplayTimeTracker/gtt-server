@@ -3,8 +3,8 @@
 // caller's own row is marked with a tag and a class. When the ranking is by tracked time, the time is the tracked one.
 import type { RankingEntry } from '../api/bindings'
 import { publicName } from '../format'
-import AvatarPlaceholder from './AvatarPlaceholder.vue'
 import SourceTotal from './SourceTotal.vue'
+import UserAvatar from './UserAvatar.vue'
 
 defineProps<{ entry: RankingEntry; own: boolean; tracked: boolean }>()
 </script>
@@ -14,7 +14,7 @@ defineProps<{ entry: RankingEntry; own: boolean; tracked: boolean }>()
     <td class="ranking-row__rank">{{ entry.rank }}</td>
     <td>
       <span class="ranking-row__player">
-        <AvatarPlaceholder :name="publicName(entry.user)" />
+        <UserAvatar :name="publicName(entry.user)" :avatar="entry.user.avatar" />
         <RouterLink to="user" :params="{ id: entry.user.id }">{{
           publicName(entry.user)
         }}</RouterLink>

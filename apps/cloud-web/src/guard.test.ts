@@ -127,6 +127,8 @@ describe('adminHome', () => {
     expect(adminHome(admin())).toBe('adminUsers')
     expect(adminHome(settingsOnly.user)).toBe('adminSettings')
     expect(adminHome(user({ permissions: ['storage.view'] }))).toBe('adminStorage')
+    expect(adminHome(user({ permissions: ['catalog.merge'] }))).toBe('adminCatalog')
+    expect(adminHome(user({ permissions: ['audit.read'] }))).toBe('adminAudit')
     expect(adminHome(user())).toBeNull()
     expect(adminHome(null)).toBeNull()
   })

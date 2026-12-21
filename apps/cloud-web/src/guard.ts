@@ -35,6 +35,9 @@ const ADMIN_PERMISSION: Partial<Record<Name, string>> = {
   adminStorage: 'storage.view',
   adminUserSaves: 'files.read_any',
   adminSettings: 'server.settings',
+  adminSgdb: 'server.settings',
+  adminCatalog: 'catalog.merge',
+  adminAudit: 'audit.read',
 }
 
 /** The permission that the social pages need (ADR 0078); the navigation hides them without it. */
@@ -44,10 +47,12 @@ const SOCIAL: ReadonlySet<Name> = new Set(['feed', 'user', 'rankings'])
 /** The first admin page the user may open, or `null` when they have no admin page. */
 export function adminHome(
   user: User | null,
-): 'adminUsers' | 'adminStorage' | 'adminSettings' | null {
+): 'adminUsers' | 'adminStorage' | 'adminSettings' | 'adminCatalog' | 'adminAudit' | null {
   if (hasPermission(user, 'users.manage')) return 'adminUsers'
   if (hasPermission(user, 'storage.view')) return 'adminStorage'
   if (hasPermission(user, 'server.settings')) return 'adminSettings'
+  if (hasPermission(user, 'catalog.merge')) return 'adminCatalog'
+  if (hasPermission(user, 'audit.read')) return 'adminAudit'
   return null
 }
 

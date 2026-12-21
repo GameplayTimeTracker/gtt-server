@@ -5,6 +5,7 @@ import ChangePasswordForm from '../components/ChangePasswordForm.vue'
 import DeleteAccountForm from '../components/DeleteAccountForm.vue'
 import DisplayNameForm from '../components/DisplayNameForm.vue'
 import PageHeading from '../components/PageHeading.vue'
+import PictureSection from '../components/PictureSection.vue'
 import SessionList from '../components/SessionList.vue'
 import { sessionState } from '../stores/session'
 
@@ -32,6 +33,8 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
         >
       </p>
     </section>
+
+    <PictureSection />
 
     <section class="panel" aria-labelledby="password-title">
       <h2 id="password-title">Password</h2>

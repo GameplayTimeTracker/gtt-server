@@ -70,6 +70,22 @@ describe('the rankings page', () => {
     expect(rows[2]!.getAttribute('aria-current')).toBe('true')
   })
 
+  it('shows the picture of a ranked player', async () => {
+    const PIC = '55555555-5555-4555-8555-555555555555'
+    mockApi({
+      ...base(),
+      'GET /api/v1/rankings': json(
+        ranking({
+          entries: [rankingEntry({ user: { id: BOB_ID, username: 'bob', avatar: PIC } })],
+        }),
+      ),
+    })
+    await mountApp('/rankings')
+    expect(document.querySelector('tbody img.avatar')?.getAttribute('src')).toBe(
+      `/api/v1/pictures/${PIC}/128`,
+    )
+  })
+
   it('switches to all time and to tracked only, and asks again', async () => {
     const api = mockApi({ ...base(), 'GET /api/v1/rankings': json(ranking()) })
     await mountApp('/rankings')

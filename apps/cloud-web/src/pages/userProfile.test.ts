@@ -26,7 +26,7 @@ describe('the profile of a user', () => {
     mockApi({ ...base(), [`GET /api/v1/users/${BOB_ID}`]: json(publicProfile()) })
     await mountApp(`/users/${BOB_ID}`)
     expect(document.querySelector('h1')?.textContent).toBe('Bob Builder')
-    expect(document.querySelector('.avatar')?.textContent).toBe('BB')
+    expect(document.querySelector('.page .avatar')?.textContent).toBe('BB')
     expect(text()).toContain('@bob')
     expect(text()).toContain('Member since')
     expect(text()).toContain('Not playing right now.')

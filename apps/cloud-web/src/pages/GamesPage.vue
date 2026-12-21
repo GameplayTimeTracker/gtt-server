@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { GameTotals, UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getGameTotals, listUserGames } from '../api/endpoints'
+import GameIcon from '../components/GameIcon.vue'
 import PageHeading from '../components/PageHeading.vue'
 import { browserTimeZone, formatDateTime, formatDuration } from '../format'
 import { describeError } from '../messages'
@@ -41,6 +42,7 @@ onMounted(async () => {
     </p>
     <ul v-else class="rows">
       <li v-for="row in rows" :key="row.game.id" class="row">
+        <GameIcon :sgdb-id="row.game.sgdb_id" />
         <div class="row__main">
           <RouterLink to="game" :params="{ id: row.game.id }">{{
             row.game.display_name

@@ -10,6 +10,8 @@ export interface Call {
   /** The parsed JSON body, or `undefined` when there was none. */
   body: unknown
   credentials: RequestCredentials | undefined
+  /** The body as sent when it is not JSON text, e.g. the `File` of a picture upload. */
+  raw: unknown
 }
 
 export interface Reply {
@@ -71,6 +73,7 @@ export function mockApi(table: Record<string, Answer>) {
       headers,
       body: typeof raw === 'string' ? JSON.parse(raw) : undefined,
       credentials: init?.credentials,
+      raw: typeof raw === 'string' ? undefined : raw,
     }
     calls.push(call)
     const answer = routes.get(`${method} ${url.split('?')[0]}`)

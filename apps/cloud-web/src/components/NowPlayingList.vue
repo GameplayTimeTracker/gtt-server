@@ -4,7 +4,8 @@
 import type { LivePresence } from '../api/bindings'
 import { useNow } from '../composables/useNow'
 import { formatDuration, publicName } from '../format'
-import AvatarPlaceholder from './AvatarPlaceholder.vue'
+import GameIcon from './GameIcon.vue'
+import UserAvatar from './UserAvatar.vue'
 
 defineProps<{ entries: readonly LivePresence[]; hidePlayer?: boolean }>()
 const now = useNow()
@@ -16,11 +17,12 @@ const playedFor = (startedAt: string): string =>
   <ul class="rows">
     <li v-for="entry in entries" :key="entry.id" class="row now-playing">
       <template v-if="!hidePlayer">
-        <AvatarPlaceholder :name="publicName(entry.user)" />
+        <UserAvatar :name="publicName(entry.user)" :avatar="entry.user.avatar" />
         <RouterLink to="user" :params="{ id: entry.user.id }">{{
           publicName(entry.user)
         }}</RouterLink>
       </template>
+      <GameIcon :sgdb-id="entry.game.sgdb_id" />
       <span class="now-playing__game">{{ entry.game.name }}</span>
       <span class="muted now-playing__time">{{ playedFor(entry.started_at) }}</span>
     </li>

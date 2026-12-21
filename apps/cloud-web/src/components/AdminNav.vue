@@ -6,6 +6,8 @@ import { hasPermission, sessionState } from '../stores/session'
 const canManageUsers = computed(() => hasPermission(sessionState.user, 'users.manage'))
 const canViewStorage = computed(() => hasPermission(sessionState.user, 'storage.view'))
 const canChangeSettings = computed(() => hasPermission(sessionState.user, 'server.settings'))
+const canMergeCatalog = computed(() => hasPermission(sessionState.user, 'catalog.merge'))
+const canReadAudit = computed(() => hasPermission(sessionState.user, 'audit.read'))
 </script>
 
 <template>
@@ -14,6 +16,9 @@ const canChangeSettings = computed(() => hasPermission(sessionState.user, 'serve
     <RouterLink v-if="canManageUsers" to="adminInvites">Invites</RouterLink>
     <RouterLink v-if="canViewStorage" to="adminStorage">Storage</RouterLink>
     <RouterLink v-if="canChangeSettings" to="adminSettings">Settings</RouterLink>
+    <RouterLink v-if="canChangeSettings" to="adminSgdb">SGDB</RouterLink>
+    <RouterLink v-if="canMergeCatalog" to="adminCatalog">Catalog</RouterLink>
+    <RouterLink v-if="canReadAudit" to="adminAudit">Audit log</RouterLink>
   </nav>
 </template>
 

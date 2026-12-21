@@ -7,10 +7,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { PublicProfile } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getPublicProfile } from '../api/endpoints'
-import AvatarPlaceholder from '../components/AvatarPlaceholder.vue'
+import GameIcon from '../components/GameIcon.vue'
 import NowPlayingList from '../components/NowPlayingList.vue'
 import PageHeading from '../components/PageHeading.vue'
 import SourceTotal from '../components/SourceTotal.vue'
+import UserAvatar from '../components/UserAvatar.vue'
 import { usePresenceFeed } from '../composables/usePresenceFeed'
 import { formatDay, localDay, publicName } from '../format'
 import { describeError } from '../messages'
@@ -72,7 +73,7 @@ watch(userId, load)
 
     <template v-if="profile">
       <div class="who">
-        <AvatarPlaceholder :name="name" />
+        <UserAvatar :name="name" :avatar="profile.user.avatar" :size="64" />
         <span class="muted">
           @{{ profile.user.username }} · Member since {{ memberSince }}
           <span v-if="own" class="tag">You</span>
@@ -128,7 +129,11 @@ watch(userId, load)
             </thead>
             <tbody>
               <tr v-for="game in profile.games" :key="game.game.game_id">
-                <td>{{ game.game.name }}</td>
+                <td>
+                  <span class="game-cell"
+                    ><GameIcon :sgdb-id="game.game.sgdb_id" :size="24" />{{ game.game.name }}</span
+                  >
+                </td>
                 <td>
                   <SourceTotal :seconds="game.week.total_seconds" :sources="game.week.sources" />
                 </td>
@@ -148,6 +153,12 @@ watch(userId, load)
 </template>
 
 <style scoped>
+.game-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .who {
   display: flex;
   align-items: center;

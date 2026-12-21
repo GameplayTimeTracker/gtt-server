@@ -30,6 +30,18 @@ const row = (username: string): HTMLElement =>
   )!
 
 describe('the admin users page', () => {
+  it('shows the picture of a user who has one and the initials of the others', async () => {
+    const PIC = '55555555-5555-4555-8555-555555555555'
+    mockApi({
+      ...base(),
+      'GET /api/v1/admin/users': json([ROOT_ROW, adminUser({ avatar: PIC })]),
+    })
+    await mountApp('/admin/users')
+    expect(row('bob').querySelector('img')?.getAttribute('src')).toBe(`/api/v1/pictures/${PIC}/64`)
+    expect(row('root').querySelector('img')).toBeNull()
+    expect(row('root').querySelector('.avatar')?.textContent).toBe('RO')
+  })
+
   it('is for admins only: a normal user goes to the profile', async () => {
     mockApi({
       'GET /api/v1/server-info': json(serverInfo()),

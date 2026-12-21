@@ -62,6 +62,12 @@ export const routes = defineRoutes({
     path: '/admin/settings',
     component: () => import('./pages/admin/AdminSettingsPage.vue'),
   },
+  adminSgdb: { path: '/admin/sgdb', component: () => import('./pages/admin/AdminSgdbPage.vue') },
+  adminCatalog: {
+    path: '/admin/catalog',
+    component: () => import('./pages/admin/AdminCatalogPage.vue'),
+  },
+  adminAudit: { path: '/admin/audit', component: () => import('./pages/admin/AdminAuditPage.vue') },
   notFound: { path: '/not-found', component: NotFoundPage },
 })
 
@@ -92,6 +98,9 @@ export const PAGE_TITLES: Record<keyof typeof routes, string> = {
   adminStorage: 'Storage',
   adminUserSaves: 'Saves of a user',
   adminSettings: 'Registration',
+  adminSgdb: 'SGDB',
+  adminCatalog: 'Catalog',
+  adminAudit: 'Audit log',
   notFound: 'Page not found',
 }
 

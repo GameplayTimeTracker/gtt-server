@@ -7,6 +7,7 @@ import { logout } from '../api/endpoints'
 import { describeError } from '../messages'
 import { adminHome, VIEW_PUBLIC } from '../guard'
 import { clearPending } from '../oauth'
+import UserAvatar from './UserAvatar.vue'
 import type { routes } from '../routes'
 import { clearSession, hasPermission, sessionState } from '../stores/session'
 
@@ -56,6 +57,7 @@ async function logOut(): Promise<void> {
       <RouterLink v-if="adminTarget" :to="adminTarget">Admin</RouterLink>
     </nav>
     <div v-if="user" class="app-header__user">
+      <UserAvatar :name="user.display_name || user.username" :avatar="user.avatar" :size="32" />
       <span class="muted">{{ user.display_name || user.username }}</span>
       <button type="button" class="btn btn--quiet" :disabled="busy" @click="logOut">Log out</button>
     </div>

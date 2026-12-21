@@ -3,8 +3,12 @@ import type {
   AdminStorage,
   AdminUser,
   AdminUserGames,
+  AuditPage,
   AuthorizeRequest,
   AuthorizeResponse,
+  CatalogMergePreview,
+  CatalogMergeResult,
+  CatalogPage,
   ChangePasswordRequest,
   CreateInviteRequest,
   CreatedInvite,
@@ -18,6 +22,7 @@ import type {
   PasswordResetRequest,
   PresenceFeed,
   PrivacySettings,
+  ProfilePictures,
   PrivacyUpdate,
   PublicProfile,
   Ranking,
@@ -31,6 +36,7 @@ import type {
   ServerInfo,
   SessionInfo,
   SessionListPage,
+  SgdbStatus,
   SetQuotaRequest,
   SetRolesRequest,
   SetupRequest,
@@ -210,3 +216,84 @@ export const deleteUser = (userId: string) =>
   api.delete<AdminUser>(`${API}/admin/users/${id(userId)}`)
 export const cancelUserDeletion = (userId: string) =>
   api.post<AdminUser>(`${API}/admin/users/${id(userId)}/cancel-deletion`)
+
+// S3: profile pictures, SGDB images and the SGDB status (ADR 0083, ADR 0084, ADR 0087).
+export const getMyPictures = () => api.get<ProfilePictures>(`${API}/me/pictures`)
+/** Uploads a file as the raw body; the square (`x`, `y`, `size`) is in the image's own pixels; without one the server takes the centred square. */
+export const uploadPicture = (
+  file: Blob,
+  contentType: string,
+  crop: { x: number; y: number; size: number } | null,
+) =>
+  api.postRaw<ProfilePictures>(
+    crop
+      ? `${API}/me/pictures?${new URLSearchParams({
+          x: String(crop.x),
+          y: String(crop.y),
+          size: String(crop.size),
+        })}`
+      : `${API}/me/pictures`,
+    file,
+    contentType,
+  )
+export const selectPicture = (pictureId: string) =>
+  api.put<ProfilePictures>(`${API}/me/pictures/current`, { picture_id: pictureId })
+export const removeCurrentPicture = () => api.delete<ProfilePictures>(`${API}/me/pictures/current`)
+export const deletePicture = (pictureId: string) =>
+  api.delete<ProfilePictures>(`${API}/me/pictures/${id(pictureId)}`)
+/** The URL of a stored picture; `size` is 64, 128, 256 or 512. */
+export const pictureUrl = (pictureId: string, size: number) =>
+  `${API}/pictures/${id(pictureId)}/${size}`
+/** The URL of the best SGDB image of a game, through the server's proxy. */
+export const sgdbImageUrl = (sgdbId: number, kind: 'icon' | 'hero') =>
+  `${API}/sgdb/games/${sgdbId}/image?kind=${kind}`
+export const getAdminSgdb = () => api.get<SgdbStatus>(`${API}/admin/sgdb`)
+// S3: the catalog merge and the audit log (ADR 0085, ADR 0086, ADR 0087).
+/** One page of the catalog, by name. `after` is the `next_after` of the page before, passed back unchanged. */
+export function listCatalogPage(
+  query: { q?: string; unverified?: boolean; after?: string | null } = {},
+): Promise<CatalogPage> {
+  const params = new URLSearchParams()
+  if (query.q) params.set('q', query.q)
+  if (query.unverified) params.set('unverified', 'true')
+  if (query.after) params.set('after', query.after)
+  const text = params.toString()
+  return api.get<CatalogPage>(`${API}/admin/games${text ? `?${text}` : ''}`)
+}
+export const getMergePreview = (fromGameId: string, intoGameId: string) =>
+  api.get<CatalogMergePreview>(
+    `${API}/admin/games/${id(fromGameId)}/merge-preview?${new URLSearchParams({ into: intoGameId })}`,
+  )
+export const mergeGames = (fromGameId: string, intoGameId: string) =>
+  api.post<CatalogMergeResult>(`${API}/admin/games/${id(fromGameId)}/merge`, {
+    into_game_id: intoGameId,
+  })
+
+/** The filters of the audit log, as the server takes them (`from` and `to` are RFC 3339 instants). */
+export interface AuditFilters {
+  user?: string
+  from?: string
+  to?: string
+  action?: string
+  target_type?: string
+}
+const auditParams = (filters: AuditFilters): URLSearchParams => {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
+  return params
+}
+/** One page of the audit log, newest first. `before` is the `next_before` of the page before. */
+export function listAuditPage(
+  filters: AuditFilters,
+  before: string | null = null,
+): Promise<AuditPage> {
+  const params = auditParams(filters)
+  if (before) params.set('before', before)
+  const text = params.toString()
+  return api.get<AuditPage>(`${API}/admin/audit${text ? `?${text}` : ''}`)
+}
+/** The link of the CSV: a plain `<a href>`; the browser saves the attachment. */
+export function auditExportUrl(filters: AuditFilters): string {
+  const text = auditParams(filters).toString()
+  return `${API}/admin/audit/export${text ? `?${text}` : ''}`
+}

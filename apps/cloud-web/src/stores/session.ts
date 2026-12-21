@@ -55,6 +55,11 @@ export function clearSession(): void {
   state.loaded = true
 }
 
+/** The user's picture changed (an upload, a pick or a removal): the header shows the new one. */
+export function setAvatar(avatar: string | null): void {
+  if (state.user) state.user = { ...state.user, avatar }
+}
+
 /** The user chose a new password. */
 export function passwordChanged(): void {
   if (state.user) state.user = { ...state.user, must_change_password: false }

@@ -56,6 +56,13 @@ export interface ApiClient {
   put<T = void>(path: string, body?: unknown, options?: RequestOptions): Promise<T>
   patch<T = void>(path: string, body?: unknown, options?: RequestOptions): Promise<T>
   delete<T = void>(path: string, options?: RequestOptions): Promise<T>
+  /** POSTs a file as the raw body, with its own `Content-Type` (the picture upload). */
+  postRaw<T = void>(
+    path: string,
+    body: Blob,
+    contentType: string,
+    options?: RequestOptions,
+  ): Promise<T>
   /** Sets the handlers, or removes them with `{}`. */
   setHandlers(handlers: Partial<ApiHandlers>): void
 }
@@ -120,12 +127,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     path: string,
     body: unknown,
     { signal, handleAuth = true }: RequestOptions = {},
+    rawType?: string,
   ): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (method !== 'GET') headers['X-GTT-CSRF'] = '1'
     const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' }
     if (signal) init.signal = signal
-    if (body !== undefined) {
+    if (rawType !== undefined) {
+      headers['Content-Type'] = rawType
+      init.body = body as Blob
+    } else if (body !== undefined) {
       headers['Content-Type'] = 'application/json'
       init.body = JSON.stringify(body)
     }
@@ -166,6 +177,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     put: (path, body, opts) => request('PUT', path, body, opts),
     patch: (path, body, opts) => request('PATCH', path, body, opts),
     delete: (path, opts) => request('DELETE', path, undefined, opts),
+    postRaw: (path, body, contentType, opts) => request('POST', path, body, opts, contentType),
     setHandlers(next) {
       handlers = next
     },

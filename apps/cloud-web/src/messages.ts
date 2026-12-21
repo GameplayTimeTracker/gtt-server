@@ -123,6 +123,16 @@ export function describeError(error: ApiError): string {
       return 'The access to these saves has ended. Open them again.'
     case 'admin.confirmation_mismatch':
       return 'The text does not match. Type the username and the game name exactly as shown, with the same capital letters and spaces.'
+    case 'pictures.unsupported_type':
+      return 'This picture type is not supported. Use a JPEG, PNG, WebP or SVG file.'
+    case 'pictures.invalid':
+      return 'The server could not read this picture. Try another file.'
+    case 'pictures.busy':
+      return 'The server is busy converting pictures. Try again in a moment.'
+    case 'catalog.same_game':
+      return 'A game cannot be merged into itself. Pick another game.'
+    case 'catalog.already_merged':
+      return 'This game was already merged into another one. Reload the page.'
     case 'snapshots.missing_blobs':
     case 'snapshots.invalid_manifest':
       return 'The server could not use this snapshot.'

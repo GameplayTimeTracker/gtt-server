@@ -16,6 +16,7 @@ import { formatDateTime, formatDay, localDay } from '../format'
 import { describeError } from '../messages'
 import { hasPermission, sessionState } from '../stores/session'
 import DeleteUserDialog from './DeleteUserDialog.vue'
+import UserAvatar from './UserAvatar.vue'
 import QuotaEditor from './QuotaEditor.vue'
 import ResetPasswordForm from './ResetPasswordForm.vue'
 
@@ -139,6 +140,7 @@ async function submitReset(password: string): Promise<void> {
 <template>
   <li class="row user">
     <div class="user__header">
+      <UserAvatar :name="user.display_name || user.username" :avatar="user.avatar" :size="32" />
       <span class="user__name">{{ user.username }}</span>
       <span v-if="self" class="tag">You</span>
       <span v-if="!user.is_active" class="tag">Disabled</span>

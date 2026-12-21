@@ -105,3 +105,10 @@ export function initials(name: string): string {
       : words.slice(0, 2).map((w) => Array.from(w)[0]!)
   return letters.join('').toUpperCase()
 }
+
+const STORED_SIZES = [64, 128, 256, 512] as const
+
+/** The stored picture size to load for an avatar shown `cssSize` CSS pixels wide: the smallest one that is at least twice as big. */
+export function avatarSize(cssSize: number): number {
+  return STORED_SIZES.find((size) => size >= cssSize * 2) ?? 512
+}

@@ -50,6 +50,22 @@ describe('the now playing page', () => {
     expect(document.querySelector('nav a[href="/rankings"]')).not.toBeNull()
   })
 
+  it('shows the picture of a player who has one, lazily, and the initials of the others', async () => {
+    const PIC = '55555555-5555-4555-8555-555555555555'
+    mockApi({
+      ...base(),
+      'GET /api/v1/presence': json({
+        entries: [EVE, live({ id: 'l3', user: { ...BOB.user, avatar: PIC } })],
+      }),
+    })
+    await mountApp('/feed')
+    const imgs = document.querySelectorAll('.now-playing img.avatar')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0]!.getAttribute('src')).toBe(`/api/v1/pictures/${PIC}/128`)
+    expect(imgs[0]!.getAttribute('loading')).toBe('lazy')
+    expect(document.querySelectorAll('.now-playing span.avatar')).toHaveLength(1)
+  })
+
   it('shows one read of the feed until the stream sends its list', async () => {
     mockApi(base())
     await mountApp('/feed')
@@ -61,7 +77,7 @@ describe('the now playing page', () => {
     expect(second).toContain('Hades')
     expect(second).toContain('2 h 0 m')
     // The avatar is a circle with initials; the player links to the profile.
-    expect(document.querySelector('.avatar')?.textContent).toBe('EV')
+    expect(document.querySelector('.page .avatar')?.textContent).toBe('EV')
     expect(document.querySelector('.now-playing a')?.getAttribute('href')).toBe(
       '/users/44444444-4444-4444-8444-444444444444',
     )
