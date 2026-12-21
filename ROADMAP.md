@@ -119,6 +119,38 @@ The desktop side is D2 ([ADR 0070](docs/decisions/0070-s2-splits-into-social-cor
 - The audit log view. The admin quota pages were built in S1
   ([ADR 0064](docs/decisions/0064-admin-storage-quotas-and-save-access.md)).
 
+**Done.** The owner decisions are in
+[ADR 0081](docs/decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md),
+and the routes on the wire types of C3, with `pictures` in `server-info`, in
+[ADR 0082](docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md). Migration `0005` with the picture,
+SGDB image and audit tables, and pictures taken out of the blob store, the purge's blob step and blob GC. Profile
+pictures: JPEG, PNG, WebP and SVG in, with a crop, converted to lossy WebP at 512, 256, 128 and 64 pixels in their own
+folder of the data volume, a history of 5 with pick, removal and delete, served to the owner and to every logged-in
+user while current, deleted by the purge and swept when orphaned
+([ADR 0083](docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md)). The SGDB asset and image
+routes, with the asset lists in the Postgres cache, the images on the data volume under a size cap with LRU eviction,
+and the admin's SGDB status
+([ADR 0084](docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md)). The admin catalog
+merge with the fold of a user's two user games, the one-step redirect, the rollup recompute and its place in the
+consistency test ([ADR 0085](docs/decisions/0085-the-catalog-merge-and-the-fold.md)). The audit log view with its
+filters and a CSV export safe against formula injection
+([ADR 0086](docs/decisions/0086-the-audit-log-view-and-its-csv-export.md)). The web UI's picture section with its crop
+step, avatars in place of the initials, SGDB icons and heroes, and the SGDB, catalog and audit log pages
+([ADR 0087](docs/decisions/0087-the-s3-web-ui.md)). A security review of the whole milestone closed its gaps
+([ADR 0088](docs/decisions/0088-s3-security-review-and-implementation-details.md)): every picture conversion runs in a
+worker process with 10 s of CPU and 1 GiB of memory and is killed at its deadline, SVG copies of `<use>` count against
+the element limit, a raster conversion makes fewer copies, SGDB hits are streamed, a fold ends the admin unlocks of
+both user games, an `/api/` answer is cacheable only when its handler marks it, each upstream SGDB call costs one unit
+of the user's limit, and the CSP allows `blob:` images so that the crop step works in a browser. The same ADR records
+the lock order of the merge and the other implementation details. Not tested: the real SGDB API and CDN (a fake stands
+in for them), very large image caches and eviction under load, several replicas sharing the image cache and the
+picture folder (the locks and rows are built for it, but no test runs two server processes), image and SVG inputs
+beyond the test corpus (no fuzzing; animated PNG and WebP inputs, because the test encoder cannot write them), the
+8192-pixel JPEG conversion in a debug build (it needs `--release`), memory use with both conversion slots full on a
+small host, the CSV in real spreadsheet apps, the crop step, lazy loading and the layout in a real browser (jsdom
+only), a data volume where `tmp/` and `avatars/` are on different file systems, and the desktop's side of the picture
+sync, which comes with D2.
+
 ## S4: The first public release
 
 - The image release workflow: a `v1.*` tag builds `amd64` and `arm64` on native runners, tests each, and pushes
