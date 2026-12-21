@@ -98,6 +98,7 @@ mod tests {
                         id: id(n),
                         username: format!("u{n}"),
                         display_name: None,
+                        avatar: None,
                     },
                 )
             })

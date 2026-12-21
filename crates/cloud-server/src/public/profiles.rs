@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::public::{
     Sums, eligible_user,
     feed::{Scope, live_entries},
-    period, public_game_columns, week_days,
+    period, public_game_columns, public_game_from_row, week_days,
 };
 
 /// One game of a [`Profile`].
@@ -152,20 +152,16 @@ pub async fn profile(
         };
         week.add(&game_week);
         ever.add(&game_ever);
-        let game_id: Option<Uuid> = row.try_get("game_id")?;
+        let game = public_game_from_row(&row)?;
         let has_offset: bool = row.try_get("has_offset")?;
         let played = game_ever.tracked + game_ever.manual + game_ever.imported > 0;
-        if let Some(game_id) = game_id
+        if let Some(game) = game
             && (played || has_offset)
         {
             games.push((
                 game_ever.total(),
                 ProfileGame {
-                    game: PublicGame {
-                        game_id,
-                        name: row.try_get("game_name")?,
-                        verified: row.try_get("game_verified")?,
-                    },
+                    game,
                     week: period(&game_week),
                     ever: period(&game_ever),
                 },
@@ -185,6 +181,8 @@ pub async fn profile(
             id,
             username,
             display_name,
+            // Pictures come with the picture routes (ADR 0083).
+            avatar: None,
         },
         member_since: WireTime::try_from(created_at)
             .map_err(|error| sqlx::Error::Decode(error.to_string().into()))?,

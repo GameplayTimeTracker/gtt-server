@@ -20,6 +20,7 @@ db_test! {
                 "api_version": 1,
                 "save_storage": true,
                 "social": true,
+                "pictures": false,
             })
         );
     }

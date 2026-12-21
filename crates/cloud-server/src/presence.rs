@@ -916,12 +916,14 @@ mod tests {
                         .to_string()
                         .repeat(crate::auth::validate::DISPLAY_NAME_MAX_CHARS),
                 ),
+                avatar: Some(Uuid::from_bytes([3; 16])),
             },
             game: PublicGame {
                 game_id: Uuid::from_bytes([2; 16]),
                 // The catalog's limit, longer than any user game's display name.
                 name: name_char.to_string().repeat(500),
                 verified: true,
+                sgdb_id: Some(protocol::MAX_SGDB_ID),
             },
             started_at: "2026-12-20T10:00:00Z".parse::<WireTime>().unwrap(),
         }

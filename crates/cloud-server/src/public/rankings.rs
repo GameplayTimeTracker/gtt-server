@@ -281,6 +281,7 @@ mod tests {
             id: id(n),
             username: name.to_owned(),
             display_name: None,
+            avatar: None,
         }
     }
 

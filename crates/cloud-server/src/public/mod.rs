@@ -24,7 +24,7 @@ pub mod rankings;
 use std::collections::HashMap;
 
 use protocol::{PeriodTotals, PublicGame, PublicUser, SourceSeconds};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use time::{Date, Duration};
 use uuid::Uuid;
 
@@ -51,17 +51,40 @@ pub(crate) use private_now;
 
 /// The columns of a [`protocol::PublicGame`], on the user game aliased `ug` joined to its catalog game `g` (an inner
 /// join: an unidentified game has no row): the catalog game's ID, its name when it is verified or else the player's
-/// own display name of the user game ([ADR 0071]), and whether it is verified.
+/// own display name of the user game ([ADR 0071]), whether it is verified, and its SGDB ID as the catalog stores it
+/// (decimal text; the first by ID, as for the user's own games; `NULL` for a game without one). Read them with
+/// [`public_game_from_row`].
 ///
 /// [ADR 0071]: ../../../docs/decisions/0071-s2-owner-decisions-deleted-user-game-saves-unverified-games-and-the-rolling-week.md
 macro_rules! public_game_columns {
     () => {
         "g.id AS game_id,
          CASE WHEN g.verified_at IS NOT NULL THEN g.name ELSE ug.display_name END AS game_name,
-         g.verified_at IS NOT NULL AS game_verified"
+         g.verified_at IS NOT NULL AS game_verified,
+         (SELECT e.external_id FROM game_external_ids e
+          WHERE e.game_id = g.id AND e.provider = 'sgdb' ORDER BY e.id LIMIT 1) AS game_sgdb_id"
     };
 }
 pub(crate) use public_game_columns;
+
+/// The [`PublicGame`] of a row with the [`public_game_columns!`]. `game_id` is read as an `Option` so that a row whose
+/// user game is not identified gives `None`.
+pub fn public_game_from_row(row: &PgRow) -> Result<Option<PublicGame>, sqlx::Error> {
+    let Some(game_id) = row.try_get::<Option<Uuid>, _>("game_id")? else {
+        return Ok(None);
+    };
+    Ok(Some(PublicGame {
+        game_id,
+        name: row.try_get("game_name")?,
+        verified: row.try_get("game_verified")?,
+        sgdb_id: sgdb_id(row.try_get("game_sgdb_id")?),
+    }))
+}
+
+/// An SGDB ID as the catalog stores it (decimal text, checked by the schema) as a number.
+fn sgdb_id(external_id: Option<String>) -> Option<u64> {
+    external_id.and_then(|id| id.parse().ok())
+}
 
 /// Public seconds by source as the database sums them, before they become the API's `u32`s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,6 +197,8 @@ pub async fn eligible_users(
                     id,
                     username,
                     display_name,
+                    // Pictures come with the picture routes (ADR 0083).
+                    avatar: None,
                 },
             )
         })
@@ -188,17 +213,21 @@ pub async fn verified_game(
     conn: &mut PgConnection,
     game_id: Uuid,
 ) -> Result<Option<PublicGame>, sqlx::Error> {
-    let name: Option<String> = sqlx::query_scalar(
-        "SELECT g.name FROM games g
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT g.name,
+                (SELECT e.external_id FROM game_external_ids e
+                 WHERE e.game_id = g.id AND e.provider = 'sgdb' ORDER BY e.id LIMIT 1)
+         FROM games g
          WHERE g.id = $1 AND g.verified_at IS NOT NULL AND g.merged_into_game_id IS NULL",
     )
     .bind(game_id)
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(name.map(|name| PublicGame {
+    Ok(row.map(|(name, external_id)| PublicGame {
         game_id,
         name,
         verified: true,
+        sgdb_id: sgdb_id(external_id),
     }))
 }
 

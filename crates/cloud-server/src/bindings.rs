@@ -8,6 +8,10 @@
 //! [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 //! [ADR 0075]: ../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 //! [ADR 0076]: ../../../docs/decisions/0076-public-profiles-shared-game-stats-and-rankings.md
+//! [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+//! [ADR 0084]: ../../../docs/decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+//! [ADR 0085]: ../../../docs/decisions/0085-the-catalog-merge-and-the-fold.md
+//! [ADR 0086]: ../../../docs/decisions/0086-the-audit-log-view-and-its-csv-export.md
 
 use std::path::Path;
 
@@ -15,16 +19,20 @@ use specta::Types;
 use specta_typescript::Typescript;
 
 use protocol::{
-    AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
+    AuditDetail, AuditEntry, AuditPage, AuditQuery, AuditUser, AuthorizeDecision, AuthorizeRequest,
+    AuthorizeResponse, CatalogFold, CatalogGame, CatalogMergePreview, CatalogMergePreviewQuery,
+    CatalogMergeRequest, CatalogMergeResult, CatalogPage, CatalogQuery, DailyStats, DailyStatsDay,
     DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameStats, GameStatsWindow,
-    GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, Platform, PresenceEnd, PresenceFeed,
-    PrivacySettings, PrivacyUpdate, PrivateSession, PrivateSessionRequest, PublicGame,
-    PublicProfile, PublicProfileGame, PublicTotals, PublicUser, Ranking, RankingBy, RankingEntry,
-    RankingQuery, RankingWindow, RegistrationMode, RetentionPolicy, RetentionRule,
-    RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage,
-    SessionListQuery, SessionSource, Snapshot, SnapshotListPage, SnapshotManifest,
-    SnapshotManifestFile, SnapshotTrigger, SourceSeconds, StorageUsage, Totals, TrashList,
-    TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail, Visibility,
+    GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, PictureSelect, PictureSize, Platform,
+    PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate, PrivateSession,
+    PrivateSessionRequest, ProfilePicture, ProfilePictures, PublicGame, PublicProfile,
+    PublicProfileGame, PublicTotals, PublicUser, Ranking, RankingBy, RankingEntry, RankingQuery,
+    RankingWindow, RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
+    RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
+    SessionSource, SgdbAsset, SgdbAssetKind, SgdbAssetQuery, SgdbAssets, Snapshot,
+    SnapshotListPage, SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, SourceSeconds,
+    StorageUsage, Totals, TrashList, TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail,
+    Visibility,
 };
 
 use crate::{
@@ -143,6 +151,31 @@ fn types() -> Types {
         .register::<PublicTotals>()
         .register::<PublicProfileGame>()
         .register::<PublicProfile>()
+        // S3 ([ADR 0083]): profile pictures.
+        .register::<ProfilePictures>()
+        .register::<ProfilePicture>()
+        .register::<PictureSelect>()
+        .register::<PictureSize>()
+        // S3 ([ADR 0084]): the SGDB assets of a game.
+        .register::<SgdbAssetKind>()
+        .register::<SgdbAssetQuery>()
+        .register::<SgdbAsset>()
+        .register::<SgdbAssets>()
+        // S3 ([ADR 0085]): the catalog and its merge.
+        .register::<CatalogQuery>()
+        .register::<CatalogGame>()
+        .register::<CatalogPage>()
+        .register::<CatalogMergePreviewQuery>()
+        .register::<CatalogMergeRequest>()
+        .register::<CatalogMergePreview>()
+        .register::<CatalogFold>()
+        .register::<CatalogMergeResult>()
+        // S3 ([ADR 0086]): the audit log view.
+        .register::<AuditQuery>()
+        .register::<AuditUser>()
+        .register::<AuditDetail>()
+        .register::<AuditEntry>()
+        .register::<AuditPage>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

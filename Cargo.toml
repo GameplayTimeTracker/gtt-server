@@ -13,8 +13,8 @@ publish = false
 # The wire types and the SteamGridDB client, shared with the desktop (ADR 0054): gtt-common, pinned by tag.
 # To work on them next to this repository, put a `[patch."https://github.com/GameplayTimeTracker/gtt-common"]` table
 # with `path` dependencies in a local, uncommitted `.cargo/config.toml`.
-protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.3.1" }
-sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.3.1" }
+protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.4.0" }
+sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.4.0" }
 
 # The TypeScript bindings of the web UI (crates/cloud-server/src/bindings.rs). The serde-aware export format of
 # specta; keep the versions in step with specta below and with the desktop.

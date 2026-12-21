@@ -67,6 +67,76 @@ export type AdminUserGames = {
 	user_games: AdminUserGame[],
 };
 
+/**
+ *  One detail of an entry. The server flattens the stored JSON: an object's keys are joined with `.`, an array's
+ *  items get their index (`roles.0`), and a value is its JSON text (a string without quotes, `null` as `null`).
+ */
+export type AuditDetail = {
+	key: string,
+	/**  At most [`AUDIT_DETAIL_VALUE_MAX_CHARS`] characters. */
+	value: string,
+};
+
+/**  One `audit_log` row. */
+export type AuditEntry = {
+	id: string,
+	created_at: string,
+	/**  One of [`AUDIT_ACTIONS`]. */
+	action: string,
+	/**  `null` for an entry without an actor: the purge, the `reset-password` command. */
+	actor?: AuditUser | null,
+	/**  One of [`AUDIT_TARGET_TYPES`]; `null` for an entry without a target. */
+	target_type?: string | null,
+	target_id?: string | null,
+	/**  The user of a target of type `user`; else `null`. */
+	target_user?: AuditUser | null,
+	/**  At most [`AUDIT_DETAILS_MAX`], in the order of the flattened JSON. */
+	details: AuditDetail[],
+	/**  The client IP as text; `null` when the server did not know it. */
+	ip?: string | null,
+};
+
+/**  The answer of `GET /api/v1/admin/audit`. */
+export type AuditPage = {
+	entries: AuditEntry[],
+	/**  The `before` of the next (older) page: the ID of the last entry. `null` on the last page. */
+	next_before?: string | null,
+};
+
+/**  The query of `GET /api/v1/admin/audit`. */
+export type AuditQuery = {
+	/**
+	 *  A user ID, or a username compared in its NFKC, lower-cased form. An entry matches when the user is the actor or
+	 *  the target. An unknown username matches nothing.
+	 */
+	user?: string | null,
+	/**  Entries at or after this time. */
+	from?: string | null,
+	/**  Entries before this time (not included). */
+	to?: string | null,
+	/**  One of [`AUDIT_ACTIONS`]. */
+	action?: string | null,
+	/**  One of [`AUDIT_TARGET_TYPES`]. */
+	target_type?: string | null,
+	/**  The `next_before` of the previous page. */
+	before?: string | null,
+	/**  1 to [`AUDIT_PAGE_MAX`]; [`AUDIT_PAGE_DEFAULT`] when missing. */
+	limit?: number | null,
+};
+
+/**  A user named by an entry: the actor, or the target of an entry whose `target_type` is `user`. */
+export type AuditUser = {
+	id: string,
+	/**  The current username; `null` for a purged user. */
+	username?: string | null,
+	/**
+	 *  `true` for a purged user (a tombstone): the web UI shows "deleted user" and the ID ([ADR 0056]).
+	 * 
+	 *  [ADR 0056]: ../../../docs/decisions/0056-disabled-and-deleted-users.md
+	 */
+	deleted: boolean,
+};
+
 /**  The consent page's choice. */
 export type AuthorizeDecision = "approve" | "deny";
 
@@ -97,6 +167,98 @@ export type AuthorizeRequest = {
 export type AuthorizeResponse = {
 	/**  The loopback address with `code` and `state`, or with `error=access_denied` and `state`. */
 	redirect_to: string,
+};
+
+/**  One user who has a user game of both games: the merge folds the two into one. */
+export type CatalogFold = {
+	user_id: string,
+	username: string,
+	/**  The display name of the user game of the target, which survives. */
+	kept_display_name: string,
+	/**  The display name of the user game of the source, which is folded into it and deleted. */
+	folded_display_name: string,
+};
+
+/**  One catalog game as the merge page shows it. */
+export type CatalogGame = {
+	id: string,
+	name: string,
+	release_year?: number | null,
+	/**
+	 *  The SGDB IDs among the game's external IDs, ascending; empty for a game without one. Each at most
+	 *  [`MAX_SGDB_ID`](crate::MAX_SGDB_ID).
+	 */
+	sgdb_ids: number[],
+	/**  Whether the game was checked against SGDB. */
+	verified: boolean,
+	/**  The number of live (not deleted) user games of the game. */
+	user_game_count: number,
+	/**  The game that this one was merged into; `null` for a game that was not merged. */
+	merged_into_game_id?: string | null,
+	created_at: string,
+};
+
+/**
+ *  The answer of `GET /api/v1/admin/games/{id}/merge-preview?into=`: what the merge would do. It writes nothing. The
+ *  same errors as the merge.
+ */
+export type CatalogMergePreview = {
+	/**  The source game, `{id}`. */
+	from: CatalogGame,
+	/**  The target game, `into`. */
+	into: CatalogGame,
+	/**
+	 *  The user games of the source that only move to the target: their user has no live user game of the target.
+	 *  Deleted user games count here too.
+	 */
+	user_games_moved: number,
+	/**  One entry per user whose two user games are folded, ordered by username. */
+	folds: CatalogFold[],
+};
+
+/**  The query of `GET /api/v1/admin/games/{id}/merge-preview`: the target. */
+export type CatalogMergePreviewQuery = {
+	into: string,
+};
+
+/**
+ *  `POST /api/v1/admin/games/{id}/merge`: merges the game `{id}` into `into_game_id`. The target keeps its own name,
+ *  release year and verification.
+ */
+export type CatalogMergeRequest = {
+	into_game_id: string,
+};
+
+/**  The answer of `POST /api/v1/admin/games/{id}/merge`. The audit entry `catalog.merge` holds the same counts. */
+export type CatalogMergeResult = {
+	into_game_id: string,
+	/**  The user games that only moved to the target, deleted ones included. */
+	user_games_moved: number,
+	/**  The user games of the source that were folded into a user game of the target, and deleted. */
+	user_games_folded: number,
+	/**  The external IDs of the source that moved to the target. */
+	external_ids_moved: number,
+};
+
+/**  The answer of `GET /api/v1/admin/games`: keyset paging on the lower-cased name and the ID. */
+export type CatalogPage = {
+	games: CatalogGame[],
+	/**  The `after` of the next page; `null` on the last page. */
+	next_after?: string | null,
+};
+
+/**  The query of `GET /api/v1/admin/games`: ordered by the lower-cased name, then the ID. Every filter is optional. */
+export type CatalogQuery = {
+	/**  Only games whose name contains this text, case ignored. */
+	q?: string | null,
+	/**  `true` lists the merged games too; they are hidden when missing or `false`. */
+	merged?: boolean | null,
+	/**  `true` lists only the unverified games. */
+	unverified?: boolean | null,
+	/**  The `next_after` of the previous page. Opaque: the client passes it back unchanged. */
+	after?: string | null,
+	/**  1 to [`CATALOG_PAGE_MAX`]; [`CATALOG_PAGE_DEFAULT`] when missing. */
+	limit?: number | null,
 };
 
 /**  `POST /api/v1/me/password`. */
@@ -379,6 +541,21 @@ export type PeriodTotals = {
 	sources: SourceSeconds,
 };
 
+/**  `PUT /api/v1/me/pictures/current`: a picture of the history becomes current. An unknown picture is `404`. */
+export type PictureSelect = {
+	picture_id: string,
+};
+
+/**
+ *  A stored size of a picture: a square of this many pixels. The `{size}` path segment of the image route is the
+ *  number (`64`); any other segment is `404`.
+ */
+export type PictureSize = 
+/**  The web UI's smallest avatar: 32 CSS pixels on a high-density screen. */
+"64" | "128" | "256" | 
+/**  The largest size, which the desktop downloads. */
+"512";
+
 /**  The desktop's operating system, as stored on its device. */
 export type Platform = "windows" | "linux";
 
@@ -443,6 +620,25 @@ export type PrivateSessionRequest =
  */
 { mode: "for"; hours: number };
 
+/**  One picture of the history. */
+export type ProfilePicture = {
+	id: string,
+	created_at: string,
+};
+
+/**  The answer of every picture route but the image itself. */
+export type ProfilePictures = {
+	/**  The current picture; `null` when the user has none (the web UI shows the initials). */
+	current?: string | null,
+	/**
+	 *  The time of the last change of `current`, by the server's clock: an upload, a pick or a removal. `null` when
+	 *  the picture never changed. The desktop compares it with its own time of change (last write wins).
+	 */
+	updated_at?: string | null,
+	/**  The history, newest first: at most [`PICTURE_HISTORY_MAX`], the current one included. */
+	pictures: ProfilePicture[],
+};
+
 /**
  *  A game as other users see it: always an identified game ([ADR 0071]).
  * 
@@ -457,6 +653,13 @@ export type PublicGame = {
 	name: string,
 	/**  Whether the catalog row is verified. Only verified games have shared stats and per-game rankings. */
 	verified: boolean,
+	/**
+	 *  The catalog game's SGDB ID, for its icon or hero through the SGDB proxy; `null` for a game without one. At most
+	 *  [`MAX_SGDB_ID`](crate::MAX_SGDB_ID) ([ADR 0082]).
+	 * 
+	 *  [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+	 */
+	sgdb_id?: number | null,
 };
 
 /**  `GET /api/v1/users/{id}`. An unknown, ineligible or deleted user is `404`, except the caller's own profile. */
@@ -495,6 +698,15 @@ export type PublicUser = {
 	username: string,
 	/**  `null` when the user has not set one; the web UI shows the username then. */
 	display_name?: string | null,
+	/**
+	 *  The ID of the user's current profile picture, for `GET /api/v1/pictures/{avatar}/{size}`; `null` without one
+	 *  (the web UI shows the initials then). Every logged-in user sees it, whatever the user's privacy settings
+	 *  ([ADR 0081], [ADR 0082]).
+	 * 
+	 *  [ADR 0081]: ../../../docs/decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md
+	 *  [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+	 */
+	avatar?: string | null,
 };
 
 /**  The `details` of `storage.quota_exceeded`, in bytes. */
@@ -685,6 +897,14 @@ export type ServerInfo = {
 	 *  [ADR 0072]: ../../../docs/decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
 	 */
 	social?: boolean,
+	/**
+	 *  Whether the server has profile pictures, the SGDB asset and image routes, the catalog merge and the audit log
+	 *  view. An S3 server always sends `true`. An older server does not send it and reads as `false`; a desktop then
+	 *  skips the picture sync ([ADR 0082]).
+	 * 
+	 *  [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+	 */
+	pictures?: boolean,
 };
 
 /**  One web session of the caller: `GET /api/v1/me/sessions`. */
@@ -754,6 +974,48 @@ export type SetupRequest = {
 	email: string,
 	username: string,
 	password: string,
+};
+
+/**  One SGDB asset of a game. The image is `GET /api/v1/sgdb/games/{sgdb_id}/assets/{id}/image`. */
+export type SgdbAsset = {
+	/**  The SGDB asset ID. At most [`MAX_SGDB_ID`](crate::MAX_SGDB_ID). */
+	id: number,
+	kind: SgdbAssetKind,
+	/**  In pixels, as SGDB reports them. */
+	width: number,
+	height: number,
+	/**
+	 *  `image/png`, `image/jpeg` or `image/webp`, as SGDB reports the format. The image route's `Content-Type` comes
+	 *  from the bytes.
+	 */
+	mime: string,
+};
+
+/**
+ *  The kind of an SGDB asset. `grid` is not a kind ([ADR 0082]).
+ * 
+ *  [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+ */
+export type SgdbAssetKind = 
+/**  A square game icon. An icon in ICO format is left out of every list. */
+"icon" | 
+/**  A wide banner image. */
+"hero";
+
+/**
+ *  The query of the asset list and of the best-image route: `?kind=icon` or `?kind=hero`. A missing or other kind
+ *  is `422` with `kind`.
+ */
+export type SgdbAssetQuery = {
+	kind: SgdbAssetKind,
+};
+
+/**
+ *  The answer of `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=`: the assets of one kind, in SGDB's order. An unknown
+ *  game is `404`.
+ */
+export type SgdbAssets = {
+	assets: SgdbAsset[],
 };
 
 /**  One snapshot, without its files: in lists, the trash, and the commit and undelete answers. */

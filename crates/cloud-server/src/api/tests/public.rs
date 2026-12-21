@@ -304,7 +304,7 @@ db_test! {
         let week = server.ranking(&viewer.cookie, "window=week").await;
         assert_eq!(ranks(&week), vec![(1, "alice".to_owned(), 12600)]);
         assert_eq!(week["entries"][0]["sources"], sources(8400, 3600, 600, 0));
-        assert_eq!(week["entries"][0]["user"], json!({ "id": alice.id, "username": "alice", "display_name": null }));
+        assert_eq!(week["entries"][0]["user"], json!({ "id": alice.id, "username": "alice", "display_name": null, "avatar": null }));
         assert_eq!(week["window"], "week");
         assert_eq!(week["by"], "total");
         assert_eq!(week["game"], Value::Null);
@@ -319,7 +319,7 @@ db_test! {
         // Per game: only Celeste's own time; the game named by the catalog.
         let week = server.ranking(&viewer.cookie, &format!("window=week&game_id={celeste_game}")).await;
         assert_eq!(week["entries"][0]["sources"], sources(7200, 3600, 0, 0));
-        assert_eq!(week["game"], json!({ "game_id": celeste_game, "name": "Celeste", "verified": true }));
+        assert_eq!(week["game"], json!({ "game_id": celeste_game, "name": "Celeste", "verified": true, "sgdb_id": 100 }));
         let ever = server.ranking(&viewer.cookie, &format!("window=all_time&game_id={celeste_game}")).await;
         assert_eq!(ever["entries"][0]["sources"], sources(7200, 3600, 0, 1000));
         assert_eq!(names(&ever), vec!["alice"]);
@@ -618,7 +618,7 @@ db_test! {
         server.exec("UPDATE games SET verified_at = now() WHERE id = $1", game).await;
 
         let stats = server.game_stats(&viewer.cookie, game).await;
-        assert_eq!(stats["game"], json!({ "game_id": game, "name": "Celeste", "verified": true }));
+        assert_eq!(stats["game"], json!({ "game_id": game, "name": "Celeste", "verified": true, "sgdb_id": 300 }));
         // The week: a (600); b has 59, d 30.
         assert_eq!(stats["week"], json!({ "players": 1, "total_seconds": 600, "sources": sources(600, 0, 0, 0) }));
         // Ever: a (600), b (59 + 3600), c (the offset); d has 30.
@@ -659,6 +659,8 @@ db_test! {
         // An offset only.
         let (_, offset_ug) = server.social_game(&alice, Some(402), "Old game", Some(300)).await;
         let offset_game = server.catalog_game(offset_ug).await;
+        // A catalog game without an SGDB ID: its `sgdb_id` is null.
+        server.exec("DELETE FROM game_external_ids WHERE game_id = $1", offset_game).await;
         // Unidentified: only in the totals.
         let (homebrew, _) = server.social_game(&alice, None, "Homebrew", Some(40)).await;
         server.play(&alice, homebrew, at(recent, 8), 120, "imported", "public").await;
@@ -679,7 +681,7 @@ db_test! {
         let profile = server.profile(&viewer.cookie, alice.id).await;
         let created_at: OffsetDateTime = sqlx::query_scalar("SELECT created_at FROM users WHERE id = $1")
             .bind(alice.id).fetch_one(server.pool()).await.unwrap();
-        assert_eq!(profile["user"], json!({ "id": alice.id, "username": "alice", "display_name": null }));
+        assert_eq!(profile["user"], json!({ "id": alice.id, "username": "alice", "display_name": null, "avatar": null }));
         assert_eq!(profile["member_since"], wire(created_at));
         assert_eq!(profile["visible_to_others"], true);
         assert_eq!(profile["totals"]["week"], period(600, 0, 120, 0));
@@ -688,17 +690,17 @@ db_test! {
             profile["games"],
             json!([
                 {
-                    "game": { "game_id": verified_game, "name": "Celeste", "verified": true },
+                    "game": { "game_id": verified_game, "name": "Celeste", "verified": true, "sgdb_id": 400 },
                     "week": period(600, 0, 0, 0),
                     "all_time": period(7200, 0, 0, 0),
                 },
                 {
-                    "game": { "game_id": unverified_game, "name": "my indie", "verified": false },
+                    "game": { "game_id": unverified_game, "name": "my indie", "verified": false, "sgdb_id": 401 },
                     "week": period(0, 0, 0, 0),
                     "all_time": period(0, 3600, 0, 600),
                 },
                 {
-                    "game": { "game_id": offset_game, "name": "Old game", "verified": false },
+                    "game": { "game_id": offset_game, "name": "Old game", "verified": false, "sgdb_id": null },
                     "week": period(0, 0, 0, 0),
                     "all_time": period(0, 0, 0, 300),
                 },

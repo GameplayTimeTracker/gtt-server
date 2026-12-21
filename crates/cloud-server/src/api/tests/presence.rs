@@ -764,10 +764,11 @@ db_test! {
         let entries = server.feed(&viewer.cookie).await;
         // Newest start first; Carol's unidentified game is not there.
         assert_eq!(entries.len(), 2, "{entries:?}");
-        assert_eq!(entries[0]["user"], json!({ "id": bob.id, "username": "bob", "display_name": null }));
+        assert_eq!(entries[0]["user"], json!({ "id": bob.id, "username": "bob", "display_name": null, "avatar": null }));
         assert_eq!(entries[0]["game"]["name"], "HK (my copy)");
         assert_eq!(entries[0]["game"]["verified"], false);
-        assert_eq!(entries[1]["user"], json!({ "id": alice.id, "username": "alice", "display_name": "Alice A." }));
+        assert_eq!(entries[0]["game"]["sgdb_id"], 77);
+        assert_eq!(entries[1]["user"], json!({ "id": alice.id, "username": "alice", "display_name": "Alice A.", "avatar": null }));
         assert_eq!(entries[1]["game"]["name"], "Hollow Knight");
         assert_eq!(entries[0]["game"]["game_id"], entries[1]["game"]["game_id"]);
         assert_eq!(entries[1]["started_at"], alice_started);
@@ -840,11 +841,12 @@ db_test! {
         let (id, _, _) = replica.live_row(user_game).await.unwrap();
         assert_eq!(entry, json!({
             "id": id,
-            "user": { "id": alice.id, "username": "alice", "display_name": null },
+            "user": { "id": alice.id, "username": "alice", "display_name": null, "avatar": null },
             "game": entry["game"].clone(),
             "started_at": started,
         }));
         assert_eq!(entry["game"]["name"], "Celeste");
+        assert_eq!(entry["game"]["sgdb_id"], 11);
         // A heartbeat, a private start and an unidentified game send nothing; the next event is the end.
         replica.go_live(&alice.device.access, game, &started, "public").await;
         replica.go_live(&alice.device.access, homebrew, &started, "public").await;

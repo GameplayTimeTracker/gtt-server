@@ -9,12 +9,12 @@
 //! [ADR 0075]: ../../../../docs/decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 //! [ADR 0076]: ../../../../docs/decisions/0076-public-profiles-shared-game-stats-and-rankings.md
 
-use protocol::{LivePresence, PublicGame, PublicUser, WireTime};
+use protocol::{LivePresence, PublicUser, WireTime};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::public::{eligible_user, private_now, public_game_columns};
+use crate::public::{eligible_user, private_now, public_game_columns, public_game_from_row};
 
 /// Which public live sessions to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,12 +68,12 @@ fn entry_from_row(row: &PgRow) -> Result<LivePresence, sqlx::Error> {
             id: row.try_get("user_id")?,
             username: row.try_get("username")?,
             display_name: row.try_get("display_name")?,
+            // Pictures come with the picture routes (ADR 0083).
+            avatar: None,
         },
-        game: PublicGame {
-            game_id: row.try_get("game_id")?,
-            name: row.try_get("game_name")?,
-            verified: row.try_get("game_verified")?,
-        },
+        // An inner join: always identified.
+        game: public_game_from_row(row)?
+            .ok_or_else(|| sqlx::Error::Decode("a live session without a catalog game".into()))?,
         // Stored from a wire time, so always in range.
         started_at: WireTime::try_from(started_at)
             .map_err(|error| sqlx::Error::Decode(error.to_string().into()))?,

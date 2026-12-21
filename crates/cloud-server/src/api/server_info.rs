@@ -27,5 +27,7 @@ pub async fn get(
         save_storage: true,
         // S2: presence, the feed and the privacy routes exist (ADR 0072).
         social: true,
+        // S3 sets it once the picture routes exist (ADR 0082).
+        pictures: false,
     }))
 }
