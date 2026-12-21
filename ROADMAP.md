@@ -164,7 +164,8 @@ and the agreed list is [ADR 0093](docs/decisions/0093-the-redesign-list-from-the
   No new feature and no new flow.
 - The same built-in Dark and Light themes as the desktop. The web UI follows the browser's `prefers-color-scheme`
   instead of its one fixed theme.
-- Playwright screenshot tests of every page of the web UI in Dark and Light, in CI.
+- Playwright screenshot tests of every page of the web UI in Dark and Light. No picture is committed: CI opens every
+  page, and only a local run compares pictures (ADR 0094).
 
 ## S5: The first public release
 
