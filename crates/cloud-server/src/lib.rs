@@ -24,6 +24,7 @@ pub mod healthcheck;
 pub mod invites;
 pub mod jobs;
 pub mod oauth;
+pub mod pictures;
 pub mod presence;
 pub mod privacy;
 pub mod public;
@@ -91,13 +92,18 @@ pub struct AppState {
     presence: presence::PresenceHub,
     /// The ranking sums of this replica ([`public::cache`]).
     rankings: Arc<public::cache::RankingCache>,
+    /// The profile picture files on `GTT_DATA_DIR` ([`pictures::store`]).
+    pictures: pictures::PictureStore,
+    /// The picture conversion slots of this replica ([`pictures::ConversionSlots`]).
+    picture_slots: Arc<pictures::ConversionSlots>,
 }
 
 impl AppState {
     /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests. `blobs` is the blob
     /// store: in production the [`LocalBlobStore`] that `main` opened on `config.data_dir`, in tests one in a temp
     /// folder. The rate limits start empty, on the monotonic clock; `main` also starts their pruner
-    /// ([`AppState::spawn_housekeeping`]).
+    /// ([`AppState::spawn_housekeeping`]). The profile pictures live on `config.data_dir` too, in the folders that the
+    /// blob store's start-up check made ([`pictures::store`]).
     pub fn new(
         db: PgPool,
         config: Config,
@@ -105,6 +111,7 @@ impl AppState {
         assets: impl AssetSource,
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
+        let pictures = pictures::PictureStore::new(&config.data_dir);
         Self {
             db,
             config: Arc::new(config),
@@ -120,6 +127,8 @@ impl AppState {
             proxy_warning_sent: Arc::default(),
             presence: presence::PresenceHub::default(),
             rankings: Arc::default(),
+            pictures,
+            picture_slots: Arc::default(),
         }
     }
 
@@ -164,11 +173,12 @@ impl AppState {
                 self.config.trash_retention_days,
             ),
             retention::spawn_daily(self.db.clone()),
-            gc::spawn_orphan_sweep(self.db.clone(), self.blobs.clone()),
+            gc::spawn_orphan_sweep(self.db.clone(), self.blobs.clone(), self.pictures.clone()),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
             deletion::spawn_purge(
                 self.db.clone(),
                 self.blobs.clone(),
+                self.pictures.clone(),
                 self.config.trash_retention_days,
             ),
         ];
@@ -255,6 +265,23 @@ impl AppState {
     /// The blob download slots of this replica.
     pub fn blob_download_slots(&self) -> &downloads::DownloadSlots {
         &self.blob_download_slots
+    }
+
+    /// Replaces the picture conversion slots, for tests that fill them or shorten their timeouts.
+    #[cfg(test)]
+    pub(crate) fn with_picture_slots(mut self, slots: pictures::ConversionSlots) -> Self {
+        self.picture_slots = Arc::new(slots);
+        self
+    }
+
+    /// The picture conversion slots of this replica.
+    pub fn picture_slots(&self) -> &pictures::ConversionSlots {
+        &self.picture_slots
+    }
+
+    /// The profile picture files.
+    pub fn pictures(&self) -> &pictures::PictureStore {
+        &self.pictures
     }
 
     pub fn limits(&self) -> &Limits {

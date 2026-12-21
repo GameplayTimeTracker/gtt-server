@@ -48,7 +48,7 @@ pub struct Profile {
 }
 
 /// The user row: the public names, when the account was made, whether the user is eligible, and whether the user is
-/// active (not disabled, not deleted, no pending deletion).
+/// active (not disabled, not deleted, no pending deletion), and the current picture.
 type UserRow = (
     Uuid,
     Option<String>,
@@ -56,6 +56,7 @@ type UserRow = (
     OffsetDateTime,
     bool,
     bool,
+    Option<Uuid>,
 );
 
 /// The sums of each not deleted user game of the user with a rollup row or an offset: the week (`$2` to `$3`) and
@@ -112,13 +113,14 @@ pub async fn profile(
         "SELECT u.id, u.username, u.display_name, u.created_at, ",
         eligible_user!(),
         " AS eligible,
-          (u.is_active AND u.deleted_at IS NULL AND u.deletion_requested_at IS NULL) AS active
+          (u.is_active AND u.deleted_at IS NULL AND u.deletion_requested_at IS NULL) AS active,
+          u.profile_picture_id
           FROM users u WHERE u.id = $1"
     ))
     .bind(user_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((id, Some(username), display_name, created_at, eligible, active)) = row else {
+    let Some((id, Some(username), display_name, created_at, eligible, active, avatar)) = row else {
         return Ok(None);
     };
     let visible_to_others = eligible;
@@ -181,8 +183,7 @@ pub async fn profile(
             id,
             username,
             display_name,
-            // Pictures come with the picture routes (ADR 0083).
-            avatar: None,
+            avatar,
         },
         member_since: WireTime::try_from(created_at)
             .map_err(|error| sqlx::Error::Decode(error.to_string().into()))?,

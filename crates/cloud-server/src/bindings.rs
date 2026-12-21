@@ -23,16 +23,16 @@ use protocol::{
     AuthorizeResponse, CatalogFold, CatalogGame, CatalogMergePreview, CatalogMergePreviewQuery,
     CatalogMergeRequest, CatalogMergeResult, CatalogPage, CatalogQuery, DailyStats, DailyStatsDay,
     DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameStats, GameStatsWindow,
-    GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, PictureSelect, PictureSize, Platform,
-    PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate, PrivateSession,
-    PrivateSessionRequest, ProfilePicture, ProfilePictures, PublicGame, PublicProfile,
-    PublicProfileGame, PublicTotals, PublicUser, Ranking, RankingBy, RankingEntry, RankingQuery,
-    RankingWindow, RegistrationMode, RetentionPolicy, RetentionRule, RetentionUpdateRequest,
-    RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
-    SessionSource, SgdbAsset, SgdbAssetKind, SgdbAssetQuery, SgdbAssets, Snapshot,
-    SnapshotListPage, SnapshotManifest, SnapshotManifestFile, SnapshotTrigger, SourceSeconds,
-    StorageUsage, Totals, TrashList, TrashListQuery, TrashedSnapshot, UserGame, UserGameDetail,
-    Visibility,
+    GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, PictureCropQuery, PictureSelect,
+    PictureSize, Platform, PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate,
+    PrivateSession, PrivateSessionRequest, ProfilePicture, ProfilePictures, PublicGame,
+    PublicProfile, PublicProfileGame, PublicTotals, PublicUser, Ranking, RankingBy, RankingEntry,
+    RankingQuery, RankingWindow, RegistrationMode, RetentionPolicy, RetentionRule,
+    RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage,
+    SessionListQuery, SessionSource, SgdbAsset, SgdbAssetKind, SgdbAssetQuery, SgdbAssets,
+    Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile, SnapshotTrigger,
+    SourceSeconds, StorageUsage, Totals, TrashList, TrashListQuery, TrashedSnapshot, UserGame,
+    UserGameDetail, Visibility,
 };
 
 use crate::{
@@ -155,6 +155,7 @@ fn types() -> Types {
         .register::<ProfilePictures>()
         .register::<ProfilePicture>()
         .register::<PictureSelect>()
+        .register::<PictureCropQuery>()
         .register::<PictureSize>()
         // S3 ([ADR 0084]): the SGDB assets of a game.
         .register::<SgdbAssetKind>()

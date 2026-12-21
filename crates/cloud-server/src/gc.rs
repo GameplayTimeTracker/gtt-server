@@ -31,7 +31,15 @@
 //! [`sweep_orphans`]: blob files without a `blobs` row (by storage key) and temp files without an `open` upload (by
 //! upload ID), modified longer ago than the minimum age (24 h in production), are deleted.
 //!
+//! [`sweep_picture_orphans`] does the same for the profile pictures ([ADR 0083]), in the same job: picture folders
+//! without a `profile_pictures` row of that user, user folders that are empty, and the folders under `tmp/avatars/`,
+//! each when older than the minimum age. A user folder's age is its modification time as the listing saw it, before
+//! the sweep deleted anything in it: the last time an upload or a delete changed it. A new upload's folder is young
+//! when it moves into place (it was made just before), so the sweep never takes a picture whose transaction still
+//! runs.
+//!
 //! [ADR 0062]: ../../../docs/decisions/0062-snapshots-retention-trash-and-blob-gc.md
+//! [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
 
 use std::{
     collections::HashSet,
@@ -42,7 +50,7 @@ use std::{
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{BlobStore, jobs};
+use crate::{BlobStore, jobs, pictures::PictureStore};
 
 /// Rows per transaction of the purge job and of GC, and IDs per query of the sweep.
 pub const BATCH: i64 = 100;
@@ -373,6 +381,91 @@ pub async fn sweep_orphans(
     Ok(report)
 }
 
+/// What one run of [`sweep_picture_orphans`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PictureSweepReport {
+    /// Picture folders without a row, deleted.
+    pub pictures: u64,
+    /// Empty user folders, deleted.
+    pub users: u64,
+    /// Folders under `tmp/avatars/`, deleted.
+    pub temps: u64,
+}
+
+/// The picture side of the orphan sweep. See the module docs.
+///
+/// # Errors
+///
+/// A database error or a failed folder listing. A folder that cannot be deleted is logged and counted out.
+pub async fn sweep_picture_orphans(
+    pool: &PgPool,
+    pictures: &PictureStore,
+    min_age: Duration,
+) -> anyhow::Result<PictureSweepReport> {
+    let cutoff = SystemTime::now()
+        .checked_sub(min_age)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut report = PictureSweepReport::default();
+    let listing = pictures.list().await?;
+
+    let old: Vec<(Uuid, Uuid)> = listing
+        .users
+        .iter()
+        .flat_map(|user| {
+            user.pictures
+                .iter()
+                .filter(|picture| picture.modified < cutoff)
+                .map(|picture| (user.user_id, picture.id))
+        })
+        .collect();
+    let mut with_row = HashSet::new();
+    for chunk in old.chunks(usize::try_from(BATCH).unwrap_or(100)) {
+        let ids: Vec<Uuid> = chunk.iter().map(|(_, id)| *id).collect();
+        let rows: Vec<(Uuid, Uuid)> =
+            sqlx::query_as("SELECT user_id, id FROM profile_pictures WHERE id = ANY($1)")
+                .bind(&ids)
+                .fetch_all(pool)
+                .await?;
+        with_row.extend(rows);
+    }
+    for (user_id, picture_id) in old.into_iter().filter(|key| !with_row.contains(key)) {
+        match pictures.delete_picture(user_id, picture_id).await {
+            Ok(true) => report.pictures += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                picture = %picture_id,
+                error = format!("{error:#}"),
+                "cannot delete an orphan picture folder"
+            ),
+        }
+    }
+
+    for user in listing.users.iter().filter(|user| user.modified < cutoff) {
+        match pictures.delete_user_if_empty(user.user_id).await {
+            Ok(true) => report.users += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                user = %user.user_id,
+                error = format!("{error:#}"),
+                "cannot delete an empty picture folder"
+            ),
+        }
+    }
+
+    for temp in listing.temps.iter().filter(|temp| temp.modified < cutoff) {
+        match pictures.delete_temp(temp.id).await {
+            Ok(true) => report.temps += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                picture = %temp.id,
+                error = format!("{error:#}"),
+                "cannot delete an orphan picture temp folder"
+            ),
+        }
+    }
+    Ok(report)
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Admin unlocks
 // ---------------------------------------------------------------------------------------------------------------------
@@ -433,17 +526,26 @@ pub fn spawn_purge_and_gc(
     })
 }
 
-/// Starts the daily orphan sweep ([`jobs::ORPHAN_SWEEP`]).
-pub fn spawn_orphan_sweep(pool: PgPool, store: Arc<dyn BlobStore>) -> tokio::task::JoinHandle<()> {
+/// Starts the daily orphan sweep ([`jobs::ORPHAN_SWEEP`]): the blob files, then the picture folders.
+pub fn spawn_orphan_sweep(
+    pool: PgPool,
+    store: Arc<dyn BlobStore>,
+    pictures: PictureStore,
+) -> tokio::task::JoinHandle<()> {
     let job_pool = pool.clone();
     jobs::spawn(pool, jobs::ORPHAN_SWEEP, move || {
         let pool = job_pool.clone();
         let store = store.clone();
+        let pictures = pictures.clone();
         async move {
             let report = sweep_orphans(&pool, store.as_ref(), GRACE).await?;
+            let picture_report = sweep_picture_orphans(&pool, &pictures, GRACE).await?;
             tracing::info!(
                 blobs = report.blobs,
                 temps = report.temps,
+                pictures = picture_report.pictures,
+                picture_users = picture_report.users,
+                picture_temps = picture_report.temps,
                 "swept orphan files"
             );
             Ok(())

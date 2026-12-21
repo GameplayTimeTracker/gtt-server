@@ -168,8 +168,13 @@ impl LocalBlobStore {
     /// `tmp/uploads/`, renames it into `blobs/` and deletes it. So a data volume that is not writable, or whose two
     /// folders are not on one file system, stops the server at start.
     ///
+    /// The profile pictures' folders get the same check ([ADR 0083], [`crate::pictures::store`]): `avatars/` and
+    /// `tmp/avatars/` are made the same way, and a probe folder is made in `tmp/avatars/` and renamed into
+    /// `avatars/`, as an upload renames each new picture's folder.
+    ///
     /// [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
     /// [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
+    /// [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
     pub async fn open(data_dir: impl Into<PathBuf>) -> Result<Self, OpenError> {
         let data_dir = data_dir.into();
         tokio::task::spawn_blocking(move || Self::open_blocking(data_dir))
@@ -196,7 +201,9 @@ impl LocalBlobStore {
         }
         let blobs = data_dir.join("blobs");
         let uploads = data_dir.join("tmp").join("uploads");
-        for dir in [&blobs, &uploads] {
+        let avatars = crate::pictures::store::avatars_dir(&data_dir);
+        let avatars_tmp = crate::pictures::store::temp_dir(&data_dir);
+        for dir in [&blobs, &uploads, &avatars, &avatars_tmp] {
             DirBuilder::new()
                 .recursive(true)
                 .mode(DIR_MODE)
@@ -205,7 +212,7 @@ impl LocalBlobStore {
             fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))
                 .map_err(fail("set the mode of", dir))?;
         }
-        for dir in [&blobs, &uploads] {
+        for dir in [&blobs, &uploads, &avatars, &avatars_tmp] {
             remove_probes(dir).map_err(fail("clean up", dir))?;
         }
 
@@ -226,6 +233,23 @@ impl LocalBlobStore {
             });
         }
         fs::remove_file(&moved).map_err(fail("delete", &moved))?;
+
+        // The pictures rename a folder, not a file.
+        let probe = avatars_tmp.join(&name);
+        let moved = avatars.join(&name);
+        DirBuilder::new()
+            .mode(DIR_MODE)
+            .create(&probe)
+            .map_err(fail("write", &probe))?;
+        if let Err(error) = fs::rename(&probe, &moved) {
+            let _ = fs::remove_dir(&probe);
+            return Err(OpenError {
+                step: "rename a folder into",
+                path: avatars,
+                source: error,
+            });
+        }
+        fs::remove_dir(&moved).map_err(fail("delete", &moved))?;
 
         Ok(Self {
             root: Arc::new(Root {
@@ -302,7 +326,7 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-/// Deletes the startup probe files in `dir`.
+/// Deletes the startup probe files and folders in `dir`.
 fn remove_probes(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -311,7 +335,11 @@ fn remove_probes(dir: &Path) -> io::Result<()> {
             .to_str()
             .is_some_and(|name| name.starts_with(PROBE_PREFIX))
         {
-            fs::remove_file(entry.path())?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
         }
     }
     Ok(())
@@ -503,23 +531,29 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = LocalBlobStore::open(temp.path()).await.unwrap();
         assert_eq!(store.data_dir(), temp.path());
-        for dir in ["blobs", "tmp/uploads"] {
+        const DIRS: [&str; 4] = ["blobs", "tmp/uploads", "avatars", "tmp/avatars"];
+        for dir in DIRS {
             let path = temp.path().join(dir);
             assert!(path.is_dir(), "{dir}");
             assert_eq!(mode(&path), 0o700, "{dir}");
             assert_eq!(fs::read_dir(&path).unwrap().count(), 0, "{dir}");
         }
-        // Opening again works, and removes probes that a crash left.
+        // Opening again works, sets the mode again, and removes probes that a crash left.
+        fs::set_permissions(
+            temp.path().join("avatars"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         fs::write(temp.path().join("blobs/.probe-left"), b"x").unwrap();
         fs::write(temp.path().join("tmp/uploads/.probe-left"), b"x").unwrap();
+        fs::create_dir(temp.path().join("avatars/.probe-left")).unwrap();
+        fs::create_dir(temp.path().join("tmp/avatars/.probe-left")).unwrap();
         LocalBlobStore::open(temp.path()).await.unwrap();
-        assert_eq!(fs::read_dir(temp.path().join("blobs")).unwrap().count(), 0);
-        assert_eq!(
-            fs::read_dir(temp.path().join("tmp/uploads"))
-                .unwrap()
-                .count(),
-            0
-        );
+        for dir in DIRS {
+            let path = temp.path().join(dir);
+            assert_eq!(mode(&path), 0o700, "{dir}");
+            assert_eq!(fs::read_dir(&path).unwrap().count(), 0, "{dir}");
+        }
     }
 
     #[tokio::test]

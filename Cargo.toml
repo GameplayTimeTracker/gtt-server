@@ -67,6 +67,16 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"]
 crc32fast = "1.5.6"
 # Reads the archives back in the download tests. No default features: the archive is stored, not compressed.
 zip = { version = "9.7.3", default-features = false }
+# Profile pictures (ADR 0083). `image` decodes the raster inputs: no default features, so no AVIF, GIF or other
+# decoder and no rayon; only JPEG (zune-jpeg), PNG and WebP (image-webp), all pure Rust.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Rasterizes SVG inputs; re-exports usvg, roxmltree and tiny-skia. No default features: no text (so no font database
+# and no font parser), no system fonts, no memory-mapped fonts, no SVGZ (no gzip bomb) and no raster images (an image
+# inside an SVG is never decoded). 0.50 is the newest release whose MSRV (1.85) fits the workspace's 1.88.
+resvg = { version = "0.50.0", default-features = false }
+# Lossy WebP encoding of the stored sizes (ADR 0081, 0083): the vendored libwebp, compiled with `cc`. No default
+# features but `std`: no `parallel` build of the C sources is needed.
+libwebp-sys = { version = "0.14.5", default-features = false, features = ["std"] }
 # `timestamptz` values, written as RFC 3339 in the API.
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
 

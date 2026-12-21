@@ -24,6 +24,10 @@ pub struct User {
     #[serde(with = "time::serde::rfc3339")]
     #[specta(type = String)]
     pub created_at: OffsetDateTime,
+    /// The ID of the current profile picture, or `null` ([ADR 0083]): `GET /api/v1/pictures/{avatar}/{size}`.
+    ///
+    /// [ADR 0083]: ../../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+    pub avatar: Option<Uuid>,
 }
 
 /// One web session of the caller: `GET /api/v1/me/sessions`.
@@ -114,6 +118,10 @@ pub struct AdminUser {
     #[serde(with = "time::serde::rfc3339::option")]
     #[specta(type = Option<String>)]
     pub purge_after: Option<OffsetDateTime>,
+    /// The ID of the current profile picture, or `null` ([ADR 0083]).
+    ///
+    /// [ADR 0083]: ../../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+    pub avatar: Option<Uuid>,
 }
 
 /// `POST /api/v1/me/delete`: the caller's own account. The password is checked as a login attempt.

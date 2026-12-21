@@ -16,6 +16,7 @@
 //! | New catalog rows (`games:resolve`, `:map`) | user ID | GCRA: 400 at once, then one more every 18 s (200 an hour), ADR 0045 |
 //! | Admin save unlocks (`POST /api/v1/admin/user-games/{id}/unlock`) | admin's user ID | GCRA: 10 at once, then one more every 6 s (10 a minute), ADR 0064 |
 //! | Presence writes (`PUT`, `DELETE /api/v1/presence/{local_game_id}`) | device ID | GCRA: 30 at once, then one more every 2 s (30 a minute) |
+//! | Picture writes (the upload, the pick, the removal, the delete) | user ID | GCRA: 10 at once, then one more every 2 minutes (30 an hour), ADR 0082 |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
@@ -108,6 +109,13 @@ pub const UNLOCK_PER_ADMIN_PERIOD: Duration = Duration::from_secs(6);
 pub const PRESENCE_PER_DEVICE_BURST: u32 = 30;
 /// … then one more each period: 30 a minute. The desktop sends one heartbeat per running game a minute.
 pub const PRESENCE_PER_DEVICE_PERIOD: Duration = Duration::from_secs(2);
+
+/// Picture writes per user (the upload, the pick, the removal and the delete, [ADR 0082]): a burst of this many …
+///
+/// [ADR 0082]: ../../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+pub const PICTURE_WRITES_PER_USER_BURST: u32 = 10;
+/// … then one more each period: 30 an hour.
+pub const PICTURE_WRITES_PER_USER_PERIOD: Duration = Duration::from_secs(120);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -269,6 +277,7 @@ pub struct Limits {
     new_games_per_user: Limiter<Uuid>,
     unlock_per_admin: Limiter<Uuid>,
     presence_per_device: Limiter<Uuid>,
+    picture_writes_per_user: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -286,6 +295,10 @@ impl std::fmt::Debug for Limits {
             .field("new_games_per_user_keys", &self.new_games_per_user.len())
             .field("unlock_per_admin_keys", &self.unlock_per_admin.len())
             .field("presence_per_device_keys", &self.presence_per_device.len())
+            .field(
+                "picture_writes_per_user_keys",
+                &self.picture_writes_per_user.len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -343,6 +356,13 @@ impl Limits {
             ),
             presence_per_device: RateLimiter::hashmap_with_clock(
                 quota(PRESENCE_PER_DEVICE_BURST, PRESENCE_PER_DEVICE_PERIOD),
+                clock.clone(),
+            ),
+            picture_writes_per_user: RateLimiter::hashmap_with_clock(
+                quota(
+                    PICTURE_WRITES_PER_USER_BURST,
+                    PICTURE_WRITES_PER_USER_PERIOD,
+                ),
                 clock.clone(),
             ),
             clock,
@@ -415,6 +435,12 @@ impl Limits {
     /// The per-device limit of the presence writes ([`crate::api::presence`]): every `PUT` and `DELETE` counts.
     pub fn check_presence(&self, device_id: Uuid) -> Result<(), ApiError> {
         check(&self.presence_per_device, &self.clock, device_id)
+    }
+
+    /// The per-user limit of the picture writes ([`crate::api::pictures`]): every upload, pick, removal and delete
+    /// counts, whatever its outcome.
+    pub fn check_picture_write(&self, user_id: Uuid) -> Result<(), ApiError> {
+        check(&self.picture_writes_per_user, &self.clock, user_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -497,6 +523,7 @@ impl Limits {
             &self.new_games_per_user,
             &self.unlock_per_admin,
             &self.presence_per_device,
+            &self.picture_writes_per_user,
         ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();

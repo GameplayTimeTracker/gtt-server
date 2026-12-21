@@ -79,6 +79,12 @@
 //! | `GET /api/v1/rankings`                         | `stats.view_public`              | [`public::ranking`]         |
 //! | `GET /api/v1/games/{game_id}/stats`            | `stats.view_public`              | [`public::game_stats`]      |
 //! | `GET /api/v1/users/{id}`                       | `stats.view_public`              | [`public::profile`]         |
+//! | `GET /api/v1/me/pictures`                      | session or bearer                | [`pictures::list`]          |
+//! | `POST /api/v1/me/pictures`                     | session or bearer, `can_upload`  | [`pictures::upload`]        |
+//! | `PUT /api/v1/me/pictures/current`              | session or bearer, `can_upload`  | [`pictures::pick`]          |
+//! | `DELETE /api/v1/me/pictures/current`           | session or bearer, `can_upload`  | [`pictures::remove`]        |
+//! | `DELETE /api/v1/me/pictures/{id}`              | session or bearer, `can_upload`  | [`pictures::delete`]        |
+//! | `GET /api/v1/pictures/{picture_id}/{size}`     | session or bearer                | [`pictures::image`]         |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -97,6 +103,7 @@ pub mod downloads;
 pub mod games;
 pub mod me;
 pub mod oauth;
+pub mod pictures;
 pub mod presence;
 pub mod privacy;
 pub mod public;
@@ -312,6 +319,21 @@ fn bearer_routes(state: AppState) -> Router<AppState> {
         // The downloads (ADR 0063).
         .route("/api/v1/snapshots/{id}/archive", get(downloads::archive))
         .route("/api/v1/blobs/{id}", get(downloads::blob))
+        // Profile pictures (ADR 0082): either credential on every method, since the desktop syncs the picture both
+        // ways; a device needs `can_upload` for the writes. The upload is a raw body of up to 10 MiB, read by the
+        // handler itself; `hardening::limit_body` lets it through. `current` is a static segment and wins over `{id}`.
+        .route(
+            "/api/v1/me/pictures",
+            get(pictures::list)
+                .post(pictures::upload)
+                .layer(DefaultBodyLimit::max(hardening::PICTURE_UPLOAD_LIMIT)),
+        )
+        .route(
+            "/api/v1/me/pictures/current",
+            put(pictures::pick).delete(pictures::remove),
+        )
+        .route("/api/v1/me/pictures/{id}", delete(pictures::delete))
+        .route("/api/v1/pictures/{picture_id}/{size}", get(pictures::image))
         .route_layer(middleware::from_fn_with_state(
             state,
             csrf::require_allowing_bearer,

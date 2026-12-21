@@ -96,6 +96,7 @@ fn map_unique_violation(error: sqlx::Error) -> ApiError {
 macro_rules! user_columns {
     () => {
         "u.id, u.email, u.username, u.display_name, u.must_change_password, u.created_at,
+         u.profile_picture_id AS avatar,
          ARRAY(SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                WHERE ur.user_id = u.id ORDER BY r.name)::text[] AS roles,
          ARRAY(SELECT DISTINCT p.name FROM user_roles ur
@@ -118,6 +119,7 @@ pub(crate) fn user_from_row(row: &PgRow) -> Result<User, sqlx::Error> {
         permissions: row.try_get("permissions")?,
         must_change_password: row.try_get("must_change_password")?,
         created_at: row.try_get::<OffsetDateTime, _>("created_at")?,
+        avatar: row.try_get("avatar")?,
     })
 }
 
@@ -259,7 +261,7 @@ pub async fn other_active_admins(
 macro_rules! admin_user_columns {
     () => {
         "u.id, u.email, u.username, u.display_name, u.is_active, u.must_change_password, u.created_at,
-         u.deletion_requested_at,
+         u.deletion_requested_at, u.profile_picture_id AS avatar,
          ARRAY(SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                WHERE ur.user_id = u.id ORDER BY r.name)::text[] AS roles"
     };
@@ -287,6 +289,7 @@ fn admin_user_from_row(row: &PgRow, trash_days: u32) -> Result<AdminUser, sqlx::
         created_at: row.try_get("created_at")?,
         deletion_requested_at,
         purge_after: deletion_requested_at.map(|at| purge_after(at, trash_days)),
+        avatar: row.try_get("avatar")?,
     })
 }
 

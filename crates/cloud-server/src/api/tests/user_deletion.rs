@@ -81,6 +81,7 @@ impl Server {
         deletion::purge_due(
             self.pool(),
             self.state.blobs().as_ref(),
+            self.state.pictures(),
             self.state.config().trash_retention_days,
             OffsetDateTime::now_utc(),
         )
@@ -660,6 +661,7 @@ db_test! {
         let report = deletion::purge_due(
             server.pool(),
             server.state.blobs().as_ref(),
+            server.state.pictures(),
             server.state.config().trash_retention_days,
             later,
         )

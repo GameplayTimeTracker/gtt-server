@@ -32,6 +32,12 @@ export type AdminUser = {
 	 *  runs hourly, so it happens within about an hour after this time.
 	 */
 	purge_after: string | null,
+	/**
+	 *  The ID of the current profile picture, or `null` ([ADR 0083]).
+	 * 
+	 *  [ADR 0083]: ../../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+	 */
+	avatar?: string | null,
 };
 
 /**  One game of [`AdminUserGames`]. Sizes are bytes, below 2^53, so a TypeScript `number`. */
@@ -363,7 +369,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "users.deletion_pending" | "users.deletion_not_pending" | "users.purge_due" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "catalog.same_game" | "catalog.already_merged" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "request.range_not_satisfiable" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "users.deletion_pending" | "users.deletion_not_pending" | "users.purge_due" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "games.sgdb_unknown" | "games.offset_out_of_range" | "games.not_mapped" | "catalog.same_game" | "catalog.already_merged" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "devices.upload_not_allowed" | "devices.download_not_allowed" | "uploads.offset_mismatch" | "uploads.size_exceeded" | "uploads.hash_mismatch" | "uploads.not_open" | "uploads.too_many_open" | "uploads.blob_too_large" | "uploads.busy" | "uploads.content_type" | "uploads.tus_version" | "storage.quota_exceeded" | "storage.disk_full" | "snapshots.missing_blobs" | "snapshots.invalid_manifest" | "snapshots.not_in_trash" | "snapshots.busy" | "admin.unlock_required" | "admin.confirmation_mismatch" | "presence.busy" | "presence.too_many" | "pictures.unsupported_type" | "pictures.invalid" | "pictures.busy" | "internal";
 
 /**  The `details` of an error, by code. Untagged: the client knows the shape from `code`. */
 export type ErrorDetails = 
@@ -539,6 +545,16 @@ export type PeriodTotals = {
 	total_seconds: number,
 	/**  `offset` is always `0` in a week: the imported offsets have no date. */
 	sources: SourceSeconds,
+};
+
+/**
+ *  The query of `POST /api/v1/me/pictures`: all three of `x`, `y` and `size`, or none (the centred square). Use
+ *  [`PictureCropQuery::crop`].
+ */
+export type PictureCropQuery = {
+	x?: number | null,
+	y?: number | null,
+	size?: number | null,
 };
 
 /**  `PUT /api/v1/me/pictures/current`: a picture of the history becomes current. An unknown picture is `404`. */
@@ -1173,6 +1189,12 @@ export type User = {
 	permissions: string[],
 	must_change_password: boolean,
 	created_at: string,
+	/**
+	 *  The ID of the current profile picture, or `null` ([ADR 0083]): `GET /api/v1/pictures/{avatar}/{size}`.
+	 * 
+	 *  [ADR 0083]: ../../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+	 */
+	avatar?: string | null,
 };
 
 /**

@@ -12,6 +12,7 @@ mod gc;
 mod hardening;
 mod login_limits;
 mod pairing;
+mod pictures;
 mod presence;
 mod privacy;
 mod public;

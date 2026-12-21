@@ -143,6 +143,12 @@ pub enum ErrorCode {
     PresenceBusy,
     #[serde(rename = "presence.too_many")]
     PresenceTooMany,
+    #[serde(rename = "pictures.unsupported_type")]
+    PicturesUnsupportedType,
+    #[serde(rename = "pictures.invalid")]
+    PicturesInvalid,
+    #[serde(rename = "pictures.busy")]
+    PicturesBusy,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -209,6 +215,9 @@ impl ErrorCode {
             Self::AdminConfirmationMismatch => codes::ADMIN_CONFIRMATION_MISMATCH,
             Self::PresenceBusy => codes::PRESENCE_BUSY,
             Self::PresenceTooMany => codes::PRESENCE_TOO_MANY,
+            Self::PicturesUnsupportedType => codes::PICTURES_UNSUPPORTED_TYPE,
+            Self::PicturesInvalid => codes::PICTURES_INVALID,
+            Self::PicturesBusy => codes::PICTURES_BUSY,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -475,6 +484,23 @@ pub enum ApiError {
     /// A new live session of a user who has [`protocol::PRESENCE_MAX_LIVE_PER_USER`] already. `409`.
     #[error("too many games are live")]
     PresenceTooMany,
+    /// A picture upload whose `Content-Type` is not JPEG, PNG, WebP or SVG, or whose bytes are not the declared format
+    /// ([ADR 0082]). `415`.
+    ///
+    /// [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+    #[error("this image format is not supported: use JPEG, PNG, WebP or SVG")]
+    PicturesUnsupportedType,
+    /// A picture that does not decode, is too large in pixels, breaks an SVG limit, or took too long to convert
+    /// ([ADR 0083]). `422`.
+    ///
+    /// [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+    #[error("the image cannot be used as a profile picture")]
+    PicturesInvalid,
+    /// No conversion slot within 10 s ([ADR 0082]). `503`, `Retry-After: 5`.
+    ///
+    /// [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+    #[error("the server is busy converting pictures, try again in a few seconds")]
+    PicturesBusy,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -497,7 +523,8 @@ impl ApiError {
             | Self::UploadsBusy
             | Self::SnapshotsBusy
             | Self::StorageDiskFull
-            | Self::PresenceBusy => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::PresenceBusy
+            | Self::PicturesBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::SgdbUpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated
             | Self::TokenExpired
@@ -517,7 +544,9 @@ impl ApiError {
             | Self::AdminUnlockRequired => StatusCode::FORBIDDEN,
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge | Self::UploadsSizeExceeded => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::UploadsContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::UploadsContentType | Self::PicturesUnsupportedType => {
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            }
             Self::UploadsTusVersion => StatusCode::PRECONDITION_FAILED,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
             Self::RangeNotSatisfiable { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
@@ -528,7 +557,8 @@ impl ApiError {
             | Self::UploadsBlobTooLarge
             | Self::SnapshotsMissingBlobs(_)
             | Self::SnapshotsInvalidManifest(_)
-            | Self::AdminConfirmationMismatch => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::AdminConfirmationMismatch
+            | Self::PicturesInvalid => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SetupAlreadyDone
             | Self::EmailTaken
             | Self::UsernameTaken
@@ -610,6 +640,9 @@ impl ApiError {
             Self::CatalogAlreadyMerged => ErrorCode::CatalogAlreadyMerged,
             Self::PresenceBusy => ErrorCode::PresenceBusy,
             Self::PresenceTooMany => ErrorCode::PresenceTooMany,
+            Self::PicturesUnsupportedType => ErrorCode::PicturesUnsupportedType,
+            Self::PicturesInvalid => ErrorCode::PicturesInvalid,
+            Self::PicturesBusy => ErrorCode::PicturesBusy,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -619,6 +652,7 @@ impl ApiError {
             Self::Busy | Self::UploadsBusy | Self::SnapshotsBusy => Some(1),
             Self::StorageDiskFull => Some(600),
             Self::PresenceBusy => Some(30),
+            Self::PicturesBusy => Some(5),
             Self::RateLimited { retry_after_secs } | Self::SgdbBusy { retry_after_secs } => {
                 Some((*retry_after_secs).max(1))
             }
@@ -805,6 +839,9 @@ mod tests {
             ErrorCode::CatalogAlreadyMerged,
             ErrorCode::PresenceBusy,
             ErrorCode::PresenceTooMany,
+            ErrorCode::PicturesUnsupportedType,
+            ErrorCode::PicturesInvalid,
+            ErrorCode::PicturesBusy,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -960,6 +997,35 @@ mod tests {
             let (status, retry, json) = body_of(error).await;
             assert_eq!(status, StatusCode::CONFLICT);
             assert_eq!(retry, None);
+            assert_eq!(json["code"], code);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_picture_errors_have_their_documented_status_code_and_retry_after() {
+        for (error, status, retry_after, code) in [
+            (
+                ApiError::PicturesUnsupportedType,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                None,
+                "pictures.unsupported_type",
+            ),
+            (
+                ApiError::PicturesInvalid,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                None,
+                "pictures.invalid",
+            ),
+            (
+                ApiError::PicturesBusy,
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("5"),
+                "pictures.busy",
+            ),
+        ] {
+            let (actual_status, retry, json) = body_of(error).await;
+            assert_eq!(actual_status, status, "{code}");
+            assert_eq!(retry.as_deref(), retry_after, "{code}");
             assert_eq!(json["code"], code);
         }
     }

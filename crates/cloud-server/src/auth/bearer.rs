@@ -70,6 +70,10 @@ pub struct DeviceUser {
 
 /// What [`authenticate`] found.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value per request, matched at once; a box would cost an allocation on every valid token"
+)]
 pub enum BearerOutcome {
     Valid(DeviceUser),
     /// The token was right, but the access token's 15 minutes are over.

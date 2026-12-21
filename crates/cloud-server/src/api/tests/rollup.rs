@@ -683,6 +683,7 @@ db_test! {
             let purged = deletion::purge_due(
                 &pool,
                 server.state.blobs().as_ref(),
+                server.state.pictures(),
                 server.state.config().trash_retention_days,
                 OffsetDateTime::now_utc(),
             )

@@ -3,7 +3,8 @@
 //! - [`finish_response`] runs on every response, from the outermost middleware ([`crate::request_context::layer`]),
 //!   so it also covers the 404, 405, 408, 413 and 429 answers that no handler wrote. It adds the CSP (unless the
 //!   handler set one: the downloads, [ADR 0063]), `nosniff`, `Referrer-Policy`, HSTS over TLS,
-//!   `Cache-Control: no-store` under `/api/`, and turns a plain-text 413 or 408 into the JSON error shape. No route
+//!   `Cache-Control: no-store` under `/api/` (unless the handler set one: the pictures, [ADR 0083]), and turns a
+//!   plain-text 413 or 408 into the JSON error shape. No route
 //!   sends CORS headers, and nothing here adds them.
 //! - [`BODY_LIMIT`] is the body size limit of every route, [`REQUEST_BODY_TIMEOUT`] and [`REQUEST_TIMEOUT`] the
 //!   request timeouts of [ADR 0042]: see [`crate::app`] for the layers. [`DOWNLOAD_STALL_TIMEOUT`] is the stall
@@ -12,6 +13,7 @@
 //! [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 //! [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
 //! [ADR 0063]: ../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+//! [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
 //! [cloud.md § Security headers and request limits]: ../../../docs/architecture/cloud.md#security-headers-and-request-limits
 
 use std::time::Duration;
@@ -52,6 +54,11 @@ pub const UPLOAD_CHUNK_LIMIT: usize = protocol::UPLOAD_CHUNK_SIZE as usize;
 ///
 /// [ADR 0060]: ../../../docs/decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
 pub const SNAPSHOT_COMMIT_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The body size limit of a picture upload, `POST /api/v1/me/pictures` ([ADR 0082]): 10 MiB.
+///
+/// [ADR 0082]: ../../../docs/decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+pub const PICTURE_UPLOAD_LIMIT: usize = protocol::PICTURE_MAX_BYTES as usize;
 
 /// One segment of a [`BodyLimitRoute`] pattern.
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +104,11 @@ const BODY_LIMIT_ROUTES: &[BodyLimitRoute] = {
             method: Method::POST,
             segments: &[Exact("api"), Exact("v1"), Exact("blobs:check")],
             limit: LARGE_BODY_LIMIT,
+        },
+        BodyLimitRoute {
+            method: Method::POST,
+            segments: &[Exact("api"), Exact("v1"), Exact("me"), Exact("pictures")],
+            limit: PICTURE_UPLOAD_LIMIT,
         },
     ]
 };
@@ -230,8 +242,10 @@ pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response 
             HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
         );
     }
-    // API answers hold personal data. The web UI's files keep their own cache headers.
-    if is_api {
+    // API answers hold personal data. The web UI's files keep their own cache headers. A `Cache-Control` that the
+    // handler set stays: a picture never changes behind its ID, so its route sends `private, max-age=31536000,
+    // immutable` ([ADR 0083]); every other API handler that sets one sends `no-store`.
+    if is_api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
@@ -381,6 +395,59 @@ mod tests {
             "nosniff"
         );
         assert_eq!(csp(download), ["sandbox"]);
+    }
+
+    #[test]
+    fn a_cache_control_that_the_handler_set_is_kept_and_any_other_api_answer_gets_no_store() {
+        let cache = |response: &Response| {
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let plain = finish_response(StatusCode::OK.into_response(), false, true);
+        assert_eq!(cache(&plain).as_deref(), Some("no-store"));
+        let picture = finish_response(
+            (
+                [(
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                )],
+                "webp",
+            )
+                .into_response(),
+            false,
+            true,
+        );
+        assert_eq!(
+            cache(&picture).as_deref(),
+            Some("private, max-age=31536000, immutable")
+        );
+        // Outside `/api/` the layer adds none.
+        let page = finish_response(StatusCode::OK.into_response(), false, false);
+        assert_eq!(cache(&page), None);
+    }
+
+    #[test]
+    fn only_a_picture_upload_gets_10_mib() {
+        assert_eq!(
+            body_limit_for(&Method::POST, "/api/v1/me/pictures"),
+            10 * 1024 * 1024
+        );
+        for method in [Method::GET, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert_eq!(
+                body_limit_for(&method, "/api/v1/me/pictures"),
+                BODY_LIMIT,
+                "{method}"
+            );
+        }
+        for path in [
+            "/api/v1/me/pictures/current",
+            "/api/v1/me/pictures/",
+            "/api/v1/me/pictures/x",
+        ] {
+            assert_eq!(body_limit_for(&Method::POST, path), BODY_LIMIT, "{path}");
+        }
     }
 
     #[test]

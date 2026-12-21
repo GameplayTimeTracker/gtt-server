@@ -22,6 +22,10 @@ hkdf.workspace = true
 # The daily stats in the browser's time zone (ADR 0022, 0048), with the bundled IANA database: the distroless image
 # has no /usr/share/zoneinfo.
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+# Profile pictures (crate::pictures): the raster decoders, the SVG rasterizer and the WebP encoder.
+image.workspace = true
+libwebp-sys.workspace = true
+resvg.workspace = true
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service", "tokio"] }
 ipnet.workspace = true
 protocol.workspace = true

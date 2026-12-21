@@ -181,8 +181,8 @@ pub async fn eligible_users(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(concat!(
-        "SELECT u.id, u.username, u.display_name FROM users u WHERE u.id = ANY($1) AND ",
+    let rows: Vec<(Uuid, String, Option<String>, Option<Uuid>)> = sqlx::query_as(concat!(
+        "SELECT u.id, u.username, u.display_name, u.profile_picture_id FROM users u WHERE u.id = ANY($1) AND ",
         eligible_user!()
     ))
     .bind(ids)
@@ -190,15 +190,15 @@ pub async fn eligible_users(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, username, display_name)| {
+        .map(|(id, username, display_name, avatar)| {
             (
                 id,
                 PublicUser {
                     id,
                     username,
                     display_name,
-                    // Pictures come with the picture routes (ADR 0083).
-                    avatar: None,
+                    // Every logged-in user sees the current picture of an eligible user (ADR 0081 § 4).
+                    avatar,
                 },
             )
         })

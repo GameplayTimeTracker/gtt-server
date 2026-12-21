@@ -28,10 +28,10 @@ use crate::{
 const RANKINGS: &str = "/api/v1/rankings";
 
 /// A paired player.
-struct Player {
-    id: Uuid,
-    cookie: String,
-    access: String,
+pub(super) struct Player {
+    pub(super) id: Uuid,
+    pub(super) cookie: String,
+    pub(super) access: String,
 }
 
 fn wire(time: OffsetDateTime) -> String {
@@ -107,7 +107,7 @@ fn with_ranking_clock(pool: PgPool) -> (Server, Arc<AtomicI64>) {
 }
 
 impl Server {
-    async fn social_player(&self, name: &str) -> Player {
+    pub(super) async fn social_player(&self, name: &str) -> Player {
         let email = format!("{}@example.com", name.to_lowercase());
         let (id, cookie) = self.logged_in(&email, name).await;
         let access = self.pair(&cookie, None).await.access;
@@ -116,7 +116,7 @@ impl Server {
 
     /// Maps a new local game: to the catalog game of `sgdb_id` (unverified: no SGDB key) or unidentified, with an
     /// imported offset or none. Returns the local game and the user game.
-    async fn social_game(
+    pub(super) async fn social_game(
         &self,
         player: &Player,
         sgdb_id: Option<u64>,
@@ -146,7 +146,7 @@ impl Server {
     }
 
     /// Syncs one session of `seconds` from `start`; it must be stored.
-    async fn play(
+    pub(super) async fn play(
         &self,
         player: &Player,
         local: Uuid,
@@ -205,7 +205,7 @@ impl Server {
     }
 
     /// `GET /api/v1/rankings?<query>`, which must succeed.
-    async fn ranking(&self, cookie: &str, query: &str) -> Value {
+    pub(super) async fn ranking(&self, cookie: &str, query: &str) -> Value {
         let reply = self
             .get(&format!("{RANKINGS}?{query}"))
             .session(cookie)
@@ -233,7 +233,7 @@ impl Server {
             .status
     }
 
-    async fn profile(&self, cookie: &str, user: Uuid) -> Value {
+    pub(super) async fn profile(&self, cookie: &str, user: Uuid) -> Value {
         let reply = self
             .get(&format!("/api/v1/users/{user}"))
             .session(cookie)

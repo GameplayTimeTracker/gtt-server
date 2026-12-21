@@ -16,7 +16,8 @@
 //!
 //! 1. The user row `FOR UPDATE`, with the check that the deletion is still pending and old enough: a cancel that got
 //!    the row first is kept, and a cancel that comes later waits for the purge and then finds a tombstone (`404`).
-//! 2. The files ([`delete_files`]): every blob file of the user and the temp file of every upload of the user. A file
+//! 2. The files ([`delete_files`]): every blob file of the user and the temp file of every upload of the user, then
+//!    the user's picture folder `avatars/<user_id>/` ([ADR 0083], [`PictureStore::delete_user`]). A file or folder
 //!    that is already gone is not an error; any other failure ends this user's purge, which the next run tries again.
 //! 3. The rows ([`delete_rows`]), children first, in the order of [`PURGE_STEPS`], then the tombstone: `deleted_at`
 //!    set, the login columns and the display name cleared. Then the audit row `user.purge`, with no actor and the
@@ -36,6 +37,7 @@
 //!
 //! [ADR 0056]: ../../../docs/decisions/0056-disabled-and-deleted-users.md
 //! [ADR 0077]: ../../../docs/decisions/0077-disabling-and-deleting-users-as-built.md
+//! [ADR 0083]: ../../../docs/decisions/0083-profile-pictures-files-conversion-history-and-sync.md
 
 use std::{net::IpAddr, sync::Arc};
 
@@ -51,7 +53,9 @@ use crate::{
     auth::session,
     devices,
     error::ApiError,
-    jobs, presence,
+    jobs,
+    pictures::PictureStore,
+    presence,
     users::{self, purge_after},
 };
 
@@ -486,6 +490,7 @@ pub(crate) async fn lock_due(
 pub async fn purge_user(
     pool: &PgPool,
     store: &dyn BlobStore,
+    pictures: &PictureStore,
     user_id: Uuid,
     cutoff: OffsetDateTime,
 ) -> anyhow::Result<bool> {
@@ -494,6 +499,9 @@ pub async fn purge_user(
         return Ok(false);
     }
     let files = delete_files(&mut tx, store, user_id).await?;
+    pictures.delete_user(user_id).await.map_err(|error| {
+        anyhow::Error::new(error).context(format!("cannot delete the pictures of user {user_id}"))
+    })?;
     let mut counts = delete_rows(&mut tx, user_id).await?;
     counts.insert(
         "files".to_owned(),
@@ -528,6 +536,7 @@ pub struct PurgeReport {
 pub async fn purge_due(
     pool: &PgPool,
     store: &dyn BlobStore,
+    pictures: &PictureStore,
     trash_days: u32,
     now: OffsetDateTime,
 ) -> anyhow::Result<PurgeReport> {
@@ -542,7 +551,7 @@ pub async fn purge_due(
     .await?;
     let mut report = PurgeReport::default();
     for user_id in due {
-        match purge_user(pool, store, user_id, cutoff).await {
+        match purge_user(pool, store, pictures, user_id, cutoff).await {
             Ok(true) => report.purged += 1,
             Ok(false) => {}
             Err(error) => {
@@ -562,15 +571,23 @@ pub async fn purge_due(
 pub fn spawn_purge(
     pool: PgPool,
     store: Arc<dyn BlobStore>,
+    pictures: PictureStore,
     trash_days: u32,
 ) -> tokio::task::JoinHandle<()> {
     let job_pool = pool.clone();
     jobs::spawn(pool, jobs::USER_PURGE, move || {
         let pool = job_pool.clone();
         let store = store.clone();
+        let pictures = pictures.clone();
         async move {
-            let report =
-                purge_due(&pool, store.as_ref(), trash_days, OffsetDateTime::now_utc()).await?;
+            let report = purge_due(
+                &pool,
+                store.as_ref(),
+                &pictures,
+                trash_days,
+                OffsetDateTime::now_utc(),
+            )
+            .await?;
             if report.purged > 0 || report.failed > 0 {
                 tracing::info!(
                     purged = report.purged,

@@ -39,7 +39,7 @@ pub async fn live_entries(
         Scope::Session(id) => (None, Some(id)),
     };
     let rows = sqlx::query(concat!(
-        "SELECT ls.id, ls.started_at, u.id AS user_id, u.username, u.display_name, ",
+        "SELECT ls.id, ls.started_at, u.id AS user_id, u.username, u.display_name, u.profile_picture_id, ",
         public_game_columns!(),
         " FROM live_sessions ls
           JOIN users u ON u.id = ls.user_id
@@ -68,8 +68,7 @@ fn entry_from_row(row: &PgRow) -> Result<LivePresence, sqlx::Error> {
             id: row.try_get("user_id")?,
             username: row.try_get("username")?,
             display_name: row.try_get("display_name")?,
-            // Pictures come with the picture routes (ADR 0083).
-            avatar: None,
+            avatar: row.try_get("profile_picture_id")?,
         },
         // An inner join: always identified.
         game: public_game_from_row(row)?
