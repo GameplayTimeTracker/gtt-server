@@ -93,7 +93,7 @@ watch(userId, load)
       <section class="panel" aria-labelledby="totals-title">
         <h2 id="totals-title">Time played</h2>
         <dl class="facts">
-          <dt>This week</dt>
+          <dt>Last 7 days</dt>
           <dd>
             <SourceTotal
               :seconds="profile.totals.week.total_seconds"
@@ -108,7 +108,6 @@ watch(userId, load)
             />
           </dd>
         </dl>
-        <p class="muted">This week is the last 7 days.</p>
       </section>
 
       <section class="panel" aria-labelledby="games-title">
@@ -123,7 +122,7 @@ watch(userId, load)
             <thead>
               <tr>
                 <th scope="col">Game</th>
-                <th scope="col">This week</th>
+                <th scope="col">Last 7 days</th>
                 <th scope="col">All time</th>
               </tr>
             </thead>

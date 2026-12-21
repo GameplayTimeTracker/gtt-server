@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A ranking (ADR 0076, ADR 0078): overall, or of one verified game with `gameId`. The buttons choose the window
-// (this week is the last 7 UTC days, or all time), and a checkbox ranks by tracked time only. The list has at most
+// (the last 7 days, UTC days, or all time), and a checkbox ranks by tracked time only. The list has at most
 // 100 entries; the caller's own entry is marked, and shown below the list when it ranks lower.
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Ranking, RankingBy, RankingWindow } from '../api/bindings'
@@ -56,7 +56,7 @@ watch([period, trackedOnly, () => props.gameId], load)
           :aria-pressed="period === 'week'"
           @click="period = 'week'"
         >
-          This week
+          Last 7 days
         </button>
         <button
           type="button"

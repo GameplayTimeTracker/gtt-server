@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The shared stats of a verified game: how many players and how much time, this week and in all (ADR 0072). The
+// The shared stats of a verified game: how many players and how much time, in the last 7 days and in all (ADR 0072, ADR 0080). The
 // numbers are anonymous sums; the names are in the ranking.
 import { onMounted, ref } from 'vue'
 import type { GameStats, GameStatsWindow } from '../api/bindings'
@@ -31,7 +31,7 @@ onMounted(async () => {
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="stats === null" class="muted">Loading…</p>
     <p v-else class="game-stats">
-      {{ players(stats.week) }}, {{ formatDuration(stats.week.total_seconds) }} this week ·
+      {{ players(stats.week) }}, {{ formatDuration(stats.week.total_seconds) }} in the last 7 days ·
       {{ players(stats.all_time) }}, {{ formatDuration(stats.all_time.total_seconds) }} all time
     </p>
   </section>

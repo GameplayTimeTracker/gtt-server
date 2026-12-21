@@ -31,7 +31,7 @@ describe('the profile of a user', () => {
     expect(text()).toContain('Member since')
     expect(text()).toContain('Not playing right now.')
     const facts = [...document.querySelectorAll('dl.facts > *')].map((e) => e.textContent?.trim())
-    expect(facts[0]).toBe('This week')
+    expect(facts[0]).toBe('Last 7 days')
     expect(facts[1]).toContain('1 h 40 m')
     expect(facts[2]).toBe('All time')
     expect(facts[3]).toContain('2 h 0 m')

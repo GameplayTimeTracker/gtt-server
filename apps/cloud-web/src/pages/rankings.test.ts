@@ -73,7 +73,7 @@ describe('the rankings page', () => {
   it('switches to all time and to tracked only, and asks again', async () => {
     const api = mockApi({ ...base(), 'GET /api/v1/rankings': json(ranking()) })
     await mountApp('/rankings')
-    expect(button('This week').attributes('aria-pressed')).toBe('true')
+    expect(button('Last 7 days').attributes('aria-pressed')).toBe('true')
     await button('All time').trigger('click')
     await settle()
     expect(button('All time').attributes('aria-pressed')).toBe('true')
@@ -170,7 +170,7 @@ describe('the game page with shared stats', () => {
   it('shows the players and the time, and the ranking of the game, for a verified game', async () => {
     const api = mockApi(game())
     await mountApp(`/games/${GAME_A}`)
-    expect(text()).toContain('3 players, 2 h 0 m this week · 5 players, 10 h 0 m all time')
+    expect(text()).toContain('3 players, 2 h 0 m in the last 7 days · 5 players, 10 h 0 m all time')
     const params = queryOf(api.to('GET /api/v1/rankings')[0]!)
     expect(params.get('game_id')).toBe(CATALOG)
     expect(document.querySelectorAll('tbody tr').length).toBeGreaterThan(0)
