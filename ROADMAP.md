@@ -154,9 +154,12 @@ sync, which comes with D2.
 ## S4: A visual redesign of the web UI
 
 **Needs:** D3 (the redesigned tokens, built-in themes, component classes and icons in `@gtt/ui`, and the screenshot
-tooling). The decisions are [ADR 0092](docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md).
+tooling). The decisions are [ADR 0092](docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md),
+and the agreed list is [ADR 0093](docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md).
 
-- The web UI pins the `@gtt/ui` commit of D3 and moves every page onto it, from the owner's list of the D3 audit.
+- The web UI pins the `@gtt/ui` commit of D3 and moves every page onto it. What changes is ADR 0093 § 4: the header
+  with a logo mark, icon nav buttons that hide on scroll down, a side bar at phone widths, icon buttons and modals for
+  saves, trash, pictures and admin actions, and the layout findings of the audit.
 - Look and layout only: the type, spacing, components and icons, and the layout and navigation of the web UI's pages.
   No new feature and no new flow.
 - The same built-in Dark and Light themes as the desktop. The web UI follows the browser's `prefers-color-scheme`
