@@ -151,7 +151,19 @@ small host, the CSV in real spreadsheet apps, the crop step, lazy loading and th
 only), a data volume where `tmp/` and `avatars/` are on different file systems, and the desktop's side of the picture
 sync, which comes with D2.
 
-## S4: The first public release
+## S4: A visual redesign of the web UI
+
+**Needs:** D3 (the redesigned tokens, built-in themes, component classes and icons in `@gtt/ui`, and the screenshot
+tooling). The decisions are [ADR 0092](docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md).
+
+- The web UI pins the `@gtt/ui` commit of D3 and moves every page onto it, from the owner's list of the D3 audit.
+- Look and layout only: the type, spacing, components and icons, and the layout and navigation of the web UI's pages.
+  No new feature and no new flow.
+- The same built-in Dark and Light themes as the desktop. The web UI follows the browser's `prefers-color-scheme`
+  instead of its one fixed theme.
+- Playwright screenshot tests of every page of the web UI in Dark and Light, in CI.
+
+## S5: The first public release
 
 - The image release workflow: a `v1.*` tag builds `amd64` and `arm64` on native runners, tests each, and pushes
   `ghcr.io/gameplaytimetracker/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless cosign
