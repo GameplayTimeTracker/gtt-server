@@ -173,7 +173,31 @@ header and side bar, and the pages against a real server with real SGDB images.
 - Playwright screenshot tests of every page of the web UI in Dark and Light. No picture is committed: CI opens every
   page, and only a local run compares pictures (ADR 0094).
 
-## S5: The first public release
+## S5: The shared charts in the web UI
+
+**Needs:** the shared chart of D4 in `@gtt/ui`, and C4 (stats over long ranges, in a `gtt-common` tag). The decisions are
+[ADR 0096](docs/decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md) § 2.
+
+- The Stats page moves from its own chart to the shared one: custom ranges, bar or line charts, bars split per game with
+  a legend, and saving the chart as a PNG.
+- The stats route answers ranges of several years; today it takes at most 366 days.
+- The charts use a built-in palette. The user's own palettes come with S6.
+
+## S6: Theme and palette sync, and the web theme editor
+
+**Needs:** S5, C5 (the wire types, in a `gtt-common` tag) and the shared editors of D5 in `@gtt/ui`. The desktop side is
+D5, which needs the routes of this milestone. The decisions are
+[ADR 0096](docs/decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md) § 3.
+
+- Storage and routes for the user's themes, the theme in use and the chart palettes. The server validates every
+  document.
+- The web UI shows the synced theme and palette, or follows the browser between Dark and Light.
+- The full theme editor, the theme list and the palette editor in the web UI.
+
+## S7: The first public release
+
+**Needs:** S5 and S6. All work that must be in the first public release stands before this milestone
+([ADR 0096](docs/decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md)).
 
 - The image release workflow: a `v1.*` tag builds `amd64` and `arm64` on native runners, tests each, and pushes
   `ghcr.io/gameplaytimetracker/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless cosign
