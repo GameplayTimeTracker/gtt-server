@@ -298,31 +298,66 @@ export type CreatedInvite = {
 	expires_at: string,
 };
 
-/**  The answer of `GET /api/v1/stats/daily`: every day from `from` to `to`, in order, also the empty ones. */
+/**
+ *  The answer of `GET /api/v1/stats/daily`: the range of the query in buckets, split per game.
+ * 
+ *  What a reader can rely on:
+ * 
+ *  - `buckets` has 1 to [`STATS_MAX_BUCKETS`] entries, in order, also the empty ones. They cover the range without a
+ *    gap or an overlap: the first starts on the query's `from`, each next one on the day after the `to` of the one
+ *    before it, and the last ends on the query's `to`. The first and the last can be shorter than the unit.
+ *  - `values.len() == games.len()` in every bucket.
+ *  - `other_games` is `0` when `games` has fewer than [`STATS_TOP_GAMES`] entries, and then every `other` is `0`.
+ *  - Each number is computed in milliseconds and rounded down to whole seconds once. So the `values` of one game add up
+ *    to its `seconds` or to a little less: less than one second per bucket. They never add up to more.
+ *  - Overlapping sessions of one game count once, but two games played at the same time both count. So the numbers of
+ *    one bucket can add up to more than its length.
+ *  - Numbers saturate at `u32::MAX`.
+ */
 export type DailyStats = {
-	days: DailyStatsDay[],
-};
-
-/**  One local day of [`DailyStats`]. */
-export type DailyStatsDay = {
-	/**  `YYYY-MM-DD`. */
-	date: string,
-	/**  The games played that day; empty on a day without play. Imported offsets have no date and never appear. */
+	/**  The unit of the query. */
+	unit: StatsUnit,
+	/**
+	 *  The games with the most time in the range, the longest first, at most [`STATS_TOP_GAMES`]; empty without play.
+	 *  A tie goes to the smaller ID. The order follows the milliseconds, so two games with equal `seconds` are not
+	 *  always in the order of their IDs. Imported offsets have no date and never count here, and neither do deleted
+	 *  user games.
+	 */
 	games: GameSeconds[],
+	/**  The number of games with time in the range that are not in `games`: those behind [`StatsBucket::other`]. */
+	other_games: number,
+	buckets: StatsBucket[],
 };
 
-/**  The query of `GET /api/v1/stats/daily`. */
+/**
+ *  The query of `GET /api/v1/stats/daily`. Every field is required. A missing or unknown field, or an unknown
+ *  `unit` or `week_start`, is `validation.invalid_body` on `query`; a bad date is the same code on `from` or `to`.
+ */
 export type DailyStatsQuery = {
-	/**  The first local day, `YYYY-MM-DD`. */
+	/**  The first local day, `YYYY-MM-DD`. After `to` it is `validation.out_of_range`. */
 	from: string,
-	/**  The last local day, `YYYY-MM-DD`, included. At most [`STATS_DAILY_MAX_DAYS`] days from `from`. */
+	/**
+	 *  The last local day, `YYYY-MM-DD`, included. More than [`STATS_MAX_DAYS`] days, both ends included, are
+	 *  `validation.out_of_range` on `to`.
+	 */
 	to: string,
 	/**
-	 *  The browser's IANA time zone; days start and end by its rules, DST included ([ADR 0022]).
+	 *  The browser's IANA time zone; days start and end by its rules, DST included ([ADR 0022]). An unknown zone is
+	 *  `validation.time_zone_unknown`.
 	 * 
 	 *  [ADR 0022]: ../../../docs/decisions/0022-time-zones-and-dst-for-stats.md
 	 */
 	tz: string,
+	/**
+	 *  The length of a bucket. A unit that cuts an allowed range into more than [`STATS_MAX_BUCKETS`] buckets is
+	 *  `validation.out_of_range` on `unit`: a longer unit fits.
+	 */
+	unit: StatsUnit,
+	/**
+	 *  The first day of a week. Required for every unit, so that the query has one shape; only
+	 *  [`StatsUnit::Week`] uses it, and it changes nothing for the others.
+	 */
+	week_start: WeekStart,
 };
 
 /**  `POST /api/v1/me/delete`: the caller's own account. The password is checked as a login attempt. */
@@ -423,9 +458,10 @@ export type GameRetention = {
 	manual: RetentionPolicy,
 };
 
-/**  The seconds of one user game on one day. */
+/**  The seconds of one user game over the whole range of a [`DailyStats`]. */
 export type GameSeconds = {
 	user_game_id: string,
+	/**  `0` for a game with less than one second in the range. */
 	seconds: number,
 };
 
@@ -1158,6 +1194,30 @@ export type SourceSeconds = {
 	offset: number,
 };
 
+/**  One run of whole local days of [`DailyStats`]. */
+export type StatsBucket = {
+	/**  The first local day, `YYYY-MM-DD`. */
+	from: string,
+	/**  The last local day, `YYYY-MM-DD`, included. The same as `from` in a bucket of one day. */
+	to: string,
+	/**
+	 *  The seconds of each game of [`DailyStats::games`], in the same order and of the same length; `0` for a game
+	 *  without play in this bucket.
+	 */
+	values: number[],
+	/**  The seconds of all other games together. */
+	other: number,
+};
+
+/**  The length of the buckets of [`DailyStats`]. */
+export type StatsUnit = 
+/**  One local day. */
+"day" | 
+/**  Seven local days from [`DailyStatsQuery::week_start`]. */
+"week" | 
+/**  One calendar month. */
+"month";
+
 /**  `GET /api/v1/me/storage` (either): the user's own use and quota, in bytes. */
 export type StorageUsage = {
 	/**  The user's stored blobs, those of snapshots in the trash included. */
@@ -1313,3 +1373,6 @@ export type UserStorage = {
 
 /**  Who may see a session. The server stores the effective value, which can be stricter than the one sent. */
 export type Visibility = "public" | "private";
+
+/**  The first day of a week. */
+export type WeekStart = "monday" | "sunday" | "saturday";

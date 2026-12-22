@@ -4,7 +4,6 @@
 // the contrast table covers. There is no chart library, no `style` attribute and no HTML built from text.
 // The text alternative is the caption and the table under the chart.
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
-import type { DailyStatsDay } from '../api/bindings'
 import { formatDay, formatDuration } from '../format'
 import {
   CHART_HEIGHT,
@@ -13,10 +12,11 @@ import {
   OTHER,
   SERIES_COLORS,
   topGames,
+  type DayPlay,
 } from '../stats/layout'
 
 const props = defineProps<{
-  days: readonly DailyStatsDay[]
+  days: readonly DayPlay[]
   /** Game names by user game ID. */
   gameNames: ReadonlyMap<string, string>
 }>()

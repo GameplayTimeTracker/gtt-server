@@ -116,8 +116,11 @@ export function listSessionPage(
   return api.get<SessionListPage>(`${API}/sessions${text ? `?${text}` : ''}`)
 }
 
+/** One bucket per day. `week_start` is required, but only weeks use it. */
 export const getDailyStats = (from: string, to: string, tz: string) =>
-  api.get<DailyStats>(`${API}/stats/daily?${new URLSearchParams({ from, to, tz })}`)
+  api.get<DailyStats>(
+    `${API}/stats/daily?${new URLSearchParams({ from, to, tz, unit: 'day', week_start: 'monday' })}`,
+  )
 export const getGameTotals = (tz: string) =>
   api.get<GameTotals[]>(`${API}/stats/games?${new URLSearchParams({ tz })}`)
 

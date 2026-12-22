@@ -12,16 +12,7 @@ const dayList = (from: string, to: string) => {
   const [y, m, d] = from.split('-').map(Number)
   for (let i = 0; ; i++) {
     const date = localDay(new Date(y!, m! - 1, d! + i))
-    out.push({
-      date,
-      games:
-        i === 0
-          ? [
-              { user_game_id: GAME_A, seconds: 5400 },
-              { user_game_id: GAME_B, seconds: 600 },
-            ]
-          : [],
-    })
+    out.push({ from: date, to: date, values: i === 0 ? [5400, 600] : [0, 0], other: 0 })
     if (date === to) return out
   }
 }
@@ -36,7 +27,15 @@ const base = () => ({
   ]),
   'GET /api/v1/stats/daily': (call: { url: string }) => {
     const q = new URL(call.url, 'http://x').searchParams
-    return json({ days: dayList(q.get('from')!, q.get('to')!) })
+    return json({
+      unit: 'day',
+      games: [
+        { user_game_id: GAME_A, seconds: 5400 },
+        { user_game_id: GAME_B, seconds: 600 },
+      ],
+      other_games: 0,
+      buckets: dayList(q.get('from')!, q.get('to')!),
+    })
   },
 })
 
@@ -54,6 +53,8 @@ describe('the stats page', () => {
     expect(q.get('tz')).toBe(tz)
     expect(q.get('from')).toBe(daysAgo(29))
     expect(q.get('to')).toBe(daysAgo(0))
+    expect(q.get('unit')).toBe('day')
+    expect(q.get('week_start')).toBe('monday')
     expect(api.calls.every((c) => c.method === 'GET')).toBe(true)
   })
 

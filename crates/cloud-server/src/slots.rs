@@ -1,10 +1,12 @@
-//! Slots that bound how many requests of one kind hold a large body in memory at once, on this replica ([ADR 0053]):
-//! the chunk slots of the uploads ([ADR 0061]) and the commit slots of the snapshot commit ([ADR 0066]). A request
-//! takes a slot before it reads its body.
+//! Slots that bound how many heavy requests of one kind run at once, on this replica ([ADR 0053]): the chunk slots of the
+//! uploads ([ADR 0061]) and the commit slots of the snapshot commit ([ADR 0066]), which hold a large body in memory, and
+//! the slots of the stats over a range ([ADR 0098]), which hold a database connection while they read the user's
+//! sessions. A request takes a slot before it reads its body or asks for a connection.
 //!
 //! [ADR 0053]: ../../../docs/decisions/0053-several-replicas-with-limits-per-replica.md
 //! [ADR 0061]: ../../../docs/decisions/0061-uploads-the-blob-store-and-quotas.md
 //! [ADR 0066]: ../../../docs/decisions/0066-s1-security-review-decisions.md
+//! [ADR 0098]: ../../../docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 
 use std::{
     collections::HashMap,
@@ -25,6 +27,16 @@ pub const COMMIT_SLOTS: usize = 8;
 pub const COMMIT_SLOTS_PER_USER: usize = 2;
 /// How long a commit waits for a slot before `503 snapshots.busy`.
 pub const COMMIT_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+/// The slots of `GET /api/v1/stats/daily` on one replica ([ADR 0098] § 5): fewer than the connections of the pool
+/// ([`crate::config::DEFAULT_DB_MAX_CONNECTIONS`]), so long histories never keep other requests from the database.
+///
+/// [ADR 0098]: ../../../docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+pub const STATS_SLOTS: usize = 4;
+/// The stats slots one user may hold at once, on one replica.
+pub const STATS_SLOTS_PER_USER: usize = 2;
+/// How long a stats request waits for a slot before `429 rate_limited`.
+pub const STATS_SLOT_WAIT: Duration = Duration::from_secs(5);
 
 /// Slots of one kind on this replica: a [`Semaphore`] for the replica and one per user that holds or waits for a
 /// slot, kept in memory ([ADR 0053]: a limit per replica).
@@ -58,6 +70,11 @@ impl Slots {
     /// The commit slots of the snapshot commit: [`COMMIT_SLOTS`], [`COMMIT_SLOTS_PER_USER`], [`COMMIT_SLOT_WAIT`].
     pub fn commits() -> Self {
         Self::new(COMMIT_SLOTS, COMMIT_SLOTS_PER_USER, COMMIT_SLOT_WAIT)
+    }
+
+    /// The slots of the stats over a range: [`STATS_SLOTS`], [`STATS_SLOTS_PER_USER`], [`STATS_SLOT_WAIT`].
+    pub fn stats() -> Self {
+        Self::new(STATS_SLOTS, STATS_SLOTS_PER_USER, STATS_SLOT_WAIT)
     }
 
     /// Takes a slot for `user`: first one of the user's, then one of the replica's, both within the wait. `None`

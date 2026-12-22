@@ -1,6 +1,6 @@
 // The geometry of the stacked daily chart (ADR 0023). Pure functions: days in, numbers out. The component copies them
 // into SVG attributes, so nothing here reads the DOM or a theme.
-import type { DailyStatsDay } from '../api/bindings'
+import type { DailyStats, GameSeconds } from '../api/bindings'
 
 /** How many games get a color of their own. The rest are summed into one "Other" series. */
 export const SERIES_COLORS = 4
@@ -14,12 +14,33 @@ const BAR_MAX_WIDTH = 48
 const MAX_TICKS = 4
 const STEPS_MIN = [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720, 1440]
 
+/** One day of the chart: its games with time, and `OTHER` for those that the server names no more. */
+export interface DayPlay {
+  date: string
+  games: GameSeconds[]
+}
+
+/** The days of an answer in the unit `day`. */
+export function daysOf(stats: DailyStats): DayPlay[] {
+  return stats.buckets.map((bucket) => ({
+    date: bucket.from,
+    games: [
+      ...stats.games.map((g, i) => ({
+        user_game_id: g.user_game_id,
+        seconds: bucket.values[i] ?? 0,
+      })),
+      { user_game_id: OTHER, seconds: bucket.other },
+    ].filter((g) => g.seconds > 0),
+  }))
+}
+
 /** The game IDs that get a color: the most played of the range first. */
-export function topGames(days: readonly DailyStatsDay[]): string[] {
+export function topGames(days: readonly DayPlay[]): string[] {
   const sums = new Map<string, number>()
   for (const day of days) {
     for (const g of day.games) sums.set(g.user_game_id, (sums.get(g.user_game_id) ?? 0) + g.seconds)
   }
+  sums.delete(OTHER)
   return [...sums.entries()]
     .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, SERIES_COLORS)
@@ -75,11 +96,7 @@ const LABEL_STEPS_WEEK = [1, 2, 3]
  * `width` is the width of the chart on the page, in CSS pixels. The SVG is drawn in that width, not scaled to it, so
  * the text keeps its size on a phone (audit W1).
  */
-export function layoutStack(
-  days: readonly DailyStatsDay[],
-  top: readonly string[],
-  width = CHART_WIDTH,
-) {
+export function layoutStack(days: readonly DayPlay[], top: readonly string[], width = CHART_WIDTH) {
   const plot = {
     left: MARGIN.left,
     top: MARGIN.top,

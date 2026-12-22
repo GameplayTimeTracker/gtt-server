@@ -1,12 +1,39 @@
 import { describe, expect, it } from 'vitest'
-import type { DailyStatsDay } from '../api/bindings'
-import { layoutStack } from './layout'
+import { daysOf, layoutStack, OTHER, topGames, type DayPlay } from './layout'
 
-const days = (count: number): DailyStatsDay[] =>
+const days = (count: number): DayPlay[] =>
   Array.from({ length: count }, (_, i) => ({
     date: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10),
     games: [{ user_game_id: 'a', seconds: 3600 }],
-  })) as DailyStatsDay[]
+  })) as DayPlay[]
+
+describe('the days of an answer', () => {
+  it('hold the games with time, and the others as one that gets no color', () => {
+    const result = daysOf({
+      unit: 'day',
+      games: [
+        { user_game_id: 'a', seconds: 90 },
+        { user_game_id: 'b', seconds: 60 },
+      ],
+      other_games: 2,
+      buckets: [
+        { from: '2026-12-01', to: '2026-12-01', values: [90, 0], other: 500 },
+        { from: '2026-12-02', to: '2026-12-02', values: [0, 60], other: 0 },
+      ],
+    })
+    expect(result).toEqual([
+      {
+        date: '2026-12-01',
+        games: [
+          { user_game_id: 'a', seconds: 90 },
+          { user_game_id: OTHER, seconds: 500 },
+        ],
+      },
+      { date: '2026-12-02', games: [{ user_game_id: 'b', seconds: 60 }] },
+    ])
+    expect(topGames(result)).toEqual(['a', 'b'])
+  })
+})
 
 describe('the layout of the stats chart', () => {
   it.each([260, 324, 720, 960])('keeps its dates apart and inside a width of %i', (width) => {

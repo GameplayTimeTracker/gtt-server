@@ -82,6 +82,8 @@ pub struct AppState {
     chunk_slots: Arc<slots::Slots>,
     /// The commit slots of this replica ([`slots::Slots::commits`]).
     commit_slots: Arc<slots::Slots>,
+    /// The slots of the stats over a range on this replica ([`slots::Slots::stats`]).
+    stats_slots: Arc<slots::Slots>,
     /// The archive download slots of this replica ([`downloads::DownloadSlots`]).
     download_slots: Arc<downloads::DownloadSlots>,
     /// The blob download slots of this replica ([`downloads::DownloadSlots::blobs`]).
@@ -130,6 +132,7 @@ impl AppState {
             blobs,
             chunk_slots: Arc::new(slots::Slots::chunks()),
             commit_slots: Arc::new(slots::Slots::commits()),
+            stats_slots: Arc::new(slots::Slots::stats()),
             download_slots: Arc::default(),
             blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
             audit_export_slots: Arc::new(downloads::DownloadSlots::new(
@@ -265,6 +268,18 @@ impl AppState {
     /// The commit slots of this replica.
     pub fn commit_slots(&self) -> &slots::Slots {
         &self.commit_slots
+    }
+
+    /// Replaces the slots of the stats over a range, for tests that fill them.
+    #[cfg(test)]
+    pub(crate) fn with_stats_slots(mut self, slots: slots::Slots) -> Self {
+        self.stats_slots = Arc::new(slots);
+        self
+    }
+
+    /// The slots of the stats over a range of this replica.
+    pub fn stats_slots(&self) -> &slots::Slots {
+        &self.stats_slots
     }
 
     /// Replaces the archive download slots, for tests that change the limit.

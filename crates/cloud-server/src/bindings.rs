@@ -21,7 +21,7 @@ use specta_typescript::Typescript;
 use protocol::{
     AuditDetail, AuditEntry, AuditPage, AuditQuery, AuditUser, AuthorizeDecision, AuthorizeRequest,
     AuthorizeResponse, CatalogFold, CatalogGame, CatalogMergePreview, CatalogMergePreviewQuery,
-    CatalogMergeRequest, CatalogMergeResult, CatalogPage, CatalogQuery, DailyStats, DailyStatsDay,
+    CatalogMergeRequest, CatalogMergeResult, CatalogPage, CatalogQuery, DailyStats,
     DailyStatsQuery, Device, DevicePatch, GameRetention, GameSeconds, GameStats, GameStatsWindow,
     GameTotals, GameTotalsQuery, LivePresence, PeriodTotals, PictureCropQuery, PictureSelect,
     PictureSize, Platform, PresenceEnd, PresenceFeed, PrivacySettings, PrivacyUpdate,
@@ -31,8 +31,8 @@ use protocol::{
     RetentionUpdateRequest, RetentionUpdateResponse, ServerInfo, SessionListItem, SessionListPage,
     SessionListQuery, SessionSource, SgdbAsset, SgdbAssetKind, SgdbAssetQuery, SgdbAssets,
     Snapshot, SnapshotListPage, SnapshotManifest, SnapshotManifestFile, SnapshotTrigger,
-    SourceSeconds, StorageUsage, Totals, TrashList, TrashListQuery, TrashedSnapshot, UserGame,
-    UserGameDetail, Visibility,
+    SourceSeconds, StatsBucket, StatsUnit, StorageUsage, Totals, TrashList, TrashListQuery,
+    TrashedSnapshot, UserGame, UserGameDetail, Visibility, WeekStart,
 };
 
 use crate::{
@@ -103,8 +103,10 @@ fn types() -> Types {
         .register::<GameTotals>()
         .register::<DailyStatsQuery>()
         .register::<DailyStats>()
-        .register::<DailyStatsDay>()
+        .register::<StatsUnit>()
+        .register::<WeekStart>()
         .register::<GameSeconds>()
+        .register::<StatsBucket>()
         // S1 ([ADR 0064]): storage use and quotas.
         .register::<StorageUsage>()
         .register::<UserStorage>()

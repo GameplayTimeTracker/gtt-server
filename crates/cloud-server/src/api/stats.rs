@@ -7,34 +7,38 @@
 //!   their sum plus the imported offsets. A total can be less than one merged over all time by under a second per
 //!   day. `session_count` is the number of sessions (each counted on the day it starts), `last_played` the latest
 //!   `ended_at`.
-//! - **Daily**: `from` and `to` are `YYYY-MM-DD`, both included, at most 366 days, in the IANA zone `tz` (bundled
-//!   database, DST included, [ADR 0022]). Each game's sessions are merged first, so overlapping play counts once, then
-//!   split into the local days. Offsets have no date and never appear. Every day is listed; a game appears on a day
-//!   with at least one whole second. The query reads only sessions that can overlap the range: sessions last at most
-//!   7 days, so `started_at > start − 7 days` bounds it on the `(user_id, started_at)` index.
+//! - **Daily** ([ADR 0098]): `from` to `to`, `YYYY-MM-DD`, both included, in the IANA zone `tz` (bundled database, DST
+//!   included, [ADR 0022]), cut into days, weeks or months; split into the ten games with the most time and one number
+//!   for the others. Overlapping play of one game counts once. Offsets have no date and never appear, and neither do
+//!   deleted user games. The rows are read as a stream in the order of their start ([`crate::stats::Split`]), so the
+//!   memory grows with the games and the buckets, not with the sessions. A request takes a slot ([`crate::slots`]) and
+//!   its statement has a time limit ([`DAILY_STATEMENT_TIMEOUT`]), because the work grows with the user's history.
 //! - `GET /api/v1/stats/games?tz=` checks `tz` like the daily stats, but all-time totals have no day boundary, so it
 //!   changes nothing in the answer.
 //!
-//! Errors: a bad date is `validation.invalid_body` on its field, `from` after `to` or more than 366 days
-//! `validation.out_of_range`, an unknown zone `validation.time_zone_unknown` on `tz`.
+//! Errors: a bad date is `validation.invalid_body` on its field, an unknown zone `validation.time_zone_unknown` on
+//! `tz`. `validation.out_of_range` is on `from` when it is after `to`, on `to` for more than 7320 days, and on `unit`
+//! for more than 400 buckets. No slot is `429 rate_limited`, a statement that runs too long `408 request.timeout`.
 //!
 //! [ADR 0010]: ../../../../docs/decisions/0010-rankings-count-every-source.md
 //! [ADR 0022]: ../../../../docs/decisions/0022-time-zones-and-dst-for-stats.md
 //! [ADR 0048]: ../../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 //! [ADR 0055]: ../../../../docs/decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
 //! [ADR 0074]: ../../../../docs/decisions/0074-migration-0004-and-the-rollup.md
+//! [ADR 0098]: ../../../../docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 
-use std::collections::{BTreeMap, HashMap};
+use std::{collections::HashMap, time::Duration};
 
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::QueryRejection},
 };
+use futures_util::TryStreamExt;
 use protocol::{
-    DailyStats, DailyStatsDay, DailyStatsQuery, GameSeconds, GameTotals, GameTotalsQuery, Totals,
+    DailyStats, DailyStatsQuery, GameTotals, GameTotalsQuery, SESSION_MAX_SECONDS, Totals,
     UserGameDetail, WireTime,
 };
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -43,8 +47,23 @@ use crate::{
     auth::AuthUser,
     error::{ApiError, FieldError, FieldErrors},
     games,
-    stats::{self, Millis},
+    slots::Slot,
+    stats::{self, Buckets, Millis, Split},
 };
+
+/// The longest that the statement of the daily stats may run. With the waits for a slot and for a connection (5 s each)
+/// it stays under [`crate::hardening::REQUEST_TIMEOUT`], so the statement never outlives its request by much.
+const DAILY_STATEMENT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `Retry-After` of a request for the daily stats that found no slot.
+const DAILY_RETRY_AFTER_SECS: u64 = 1;
+
+/// The rows after which reading the sessions lets other tasks run. Rows arrive faster than they are used, so the loop
+/// alone would keep a worker thread for long, and with it perhaps the only thread that watches the sockets.
+const ROWS_PER_TURN: usize = 1000;
+
+/// The SQLSTATE `query_canceled`: here, the statement timeout.
+const QUERY_CANCELED: &str = "57014";
 
 fn millis(time: OffsetDateTime) -> Millis {
     i64::try_from(time.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
@@ -161,7 +180,7 @@ pub async fn game_totals(
     ))
 }
 
-/// `GET /api/v1/stats/daily?from=&to=&tz=` (cookie): seconds per local day and per user game.
+/// `GET /api/v1/stats/daily?from=&to=&tz=&unit=&week_start=` (cookie): the range in buckets, split per game.
 pub async fn daily(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -181,50 +200,128 @@ pub async fn daily(
     let (Some(from), Some(to), Some(zone)) = (from, to, zone) else {
         return Err(ApiError::Validation(errors));
     };
-    let (dates, starts) = stats::day_starts(from, to, &zone)
+    let buckets = Buckets::new(from, to, query.unit, query.week_start, &zone)
         .map_err(|(field, error)| ApiError::field(field, error))?;
-    let (Some(&first), Some(&last)) = (starts.first(), starts.last()) else {
-        return Err(ApiError::internal(anyhow::anyhow!("a range without days")));
-    };
 
-    let rows: Vec<(Uuid, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
-        "SELECT s.user_game_id, s.started_at, s.ended_at FROM game_sessions s
-         JOIN user_games ug ON ug.id = s.user_game_id AND ug.deleted_at IS NULL
-         WHERE s.user_id = $1
-           AND s.started_at > $2 - interval '7 days'
-           AND s.started_at < $3
-           AND s.ended_at > $2",
-    )
-    .bind(user.user.id)
-    .bind(instant(first)?)
-    .bind(instant(last)?)
-    .fetch_all(state.db())
-    .await?;
-    let mut by_game: BTreeMap<Uuid, Vec<(Millis, Millis)>> = BTreeMap::new();
-    for (user_game, started_at, ended_at) in rows {
-        by_game
-            .entry(user_game)
-            .or_default()
-            .push((millis(started_at), millis(ended_at)));
-    }
-    let mut days: Vec<DailyStatsDay> = dates
-        .iter()
-        .map(|&date| DailyStatsDay {
-            date: stats::format_date(date),
-            games: Vec::new(),
-        })
-        .collect();
-    for (user_game_id, intervals) in by_game {
-        let per_day = stats::split(&starts, stats::union(intervals));
-        for (day, ms) in days.iter_mut().zip(per_day) {
-            let seconds = stats::seconds(ms);
-            if seconds > 0 {
-                day.games.push(GameSeconds {
-                    user_game_id,
-                    seconds,
-                });
+    let user_id = user.user.id;
+    let slot = state
+        .stats_slots()
+        .acquire(user_id)
+        .await
+        .ok_or(ApiError::RateLimited {
+            retry_after_secs: DAILY_RETRY_AFTER_SECS,
+        })?;
+    // A task of its own, which owns the slot: when the client goes away, axum drops this handler, but the statement
+    // runs on until its connection has read every row. The slot must stay taken until then, or a client that
+    // disconnects again and again could take every connection of the pool.
+    let split = tokio::spawn(read_sessions(
+        state.db().clone(),
+        user_id,
+        buckets,
+        slot,
+        DAILY_STATEMENT_TIMEOUT,
+    ))
+    .await
+    .map_err(ApiError::internal)??;
+    Ok(Json(split.finish()))
+}
+
+/// Splits the user's sessions in the range of `buckets`, read as a stream. The connection and the slot are free when
+/// it returns.
+async fn read_sessions(
+    pool: PgPool,
+    user_id: Uuid,
+    buckets: Buckets,
+    _slot: Slot,
+    statement_timeout: Duration,
+) -> Result<Split, ApiError> {
+    let (start, end) = (buckets.start(), buckets.end());
+    // A session that ends after the start of the range began less than the longest session before it. The index on
+    // (user_id, started_at) can use this bound; `ended_at > $3` alone would read the user's whole history before the
+    // range.
+    let earliest_start = start - Millis::from(SESSION_MAX_SECONDS) * 1000;
+    let mut split = Split::new(buckets);
+    let mut tx = pool.begin().await?;
+    // Only for this transaction, so the connection goes back to the pool as it was.
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(statement_timeout.as_millis().to_string())
+        .execute(&mut *tx)
+        .await?;
+    {
+        // `NOT IN` with the few deleted games, not a join with all live ones: Postgres hashes the list once, whatever
+        // it guesses about the number of sessions. With a join it can choose one index lookup per session.
+        let mut rows = sqlx::query_as::<_, (Uuid, OffsetDateTime, OffsetDateTime)>(
+            "SELECT user_game_id, started_at, ended_at FROM game_sessions
+             WHERE user_id = $1
+               AND started_at > $2
+               AND started_at < $4
+               AND ended_at > $3
+               AND user_game_id NOT IN (SELECT id FROM user_games WHERE user_id = $1 AND deleted_at IS NOT NULL)
+             ORDER BY started_at",
+        )
+        .bind(user_id)
+        .bind(instant(earliest_start)?)
+        .bind(instant(start)?)
+        .bind(instant(end)?)
+        .fetch(&mut *tx);
+        let mut read = 0usize;
+        while let Some((user_game, started_at, ended_at)) =
+            rows.try_next().await.map_err(statement_error)?
+        {
+            split.add(user_game, millis(started_at), millis(ended_at));
+            read += 1;
+            if read.is_multiple_of(ROWS_PER_TURN) {
+                tokio::task::yield_now().await;
             }
         }
     }
-    Ok(Json(DailyStats { days }))
+    tx.commit().await?;
+    Ok(split)
+}
+
+/// The statement timeout is `408 request.timeout`, like a request that takes too long as a whole.
+fn statement_error(error: sqlx::Error) -> ApiError {
+    let canceled = error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| code == QUERY_CANCELED);
+    if canceled {
+        ApiError::Timeout
+    } else {
+        error.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::{StatsUnit, WeekStart};
+
+    use super::*;
+    use crate::{slots::Slots, testing::db_test};
+
+    db_test! {
+        async fn a_slow_statement_is_a_timeout_and_leaves_the_connection_clean(pool: PgPool) {
+            let day = stats::parse_date("2026-01-01").unwrap();
+            let read = || async {
+                let zone = stats::time_zone("UTC").unwrap();
+                let buckets = Buckets::new(day, day, StatsUnit::Day, WeekStart::Monday, &zone).unwrap();
+                let user = Uuid::now_v7();
+                let slot = Slots::stats().acquire(user).await.unwrap();
+                read_sessions(pool.clone(), user, buckets, slot, Duration::from_millis(100)).await
+            };
+            assert!(read().await.unwrap().finish().games.is_empty());
+            let mut lock = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE game_sessions IN ACCESS EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+            assert!(matches!(read().await, Err(ApiError::Timeout)));
+            lock.rollback().await.unwrap();
+            // The limit was the transaction's: no connection of the pool keeps it.
+            let mut connections = Vec::new();
+            for _ in 0..pool.size() {
+                let mut conn = pool.acquire().await.unwrap();
+                let limit: String = sqlx::query_scalar("SHOW statement_timeout").fetch_one(&mut *conn).await.unwrap();
+                assert_eq!(limit, "0");
+                connections.push(conn);
+            }
+        }
+    }
 }

@@ -325,7 +325,8 @@ function totalsOf(ug: string): Api.Totals {
 }
 
 function dailyStats(from: string, to: string, scenario: Scenario): Api.DailyStats {
-  const days: Api.DailyStatsDay[] = []
+  // Eight games at most, so there are never others. The page asks for days only.
+  const days: { date: string; games: Api.GameSeconds[] }[] = []
   for (let d = Date.parse(`${from}T12:00:00Z`); d <= Date.parse(`${to}T12:00:00Z`); d += DAY) {
     const date = iso(d).slice(0, 10)
     const r = rng(hash(date))
@@ -354,7 +355,25 @@ function dailyStats(from: string, to: string, scenario: Scenario): Api.DailyStat
     }
     days.push({ date, games })
   }
-  return { days }
+  const sums = new Map<string, number>()
+  for (const g of days.flatMap((d) => d.games))
+    sums.set(g.user_game_id, (sums.get(g.user_game_id) ?? 0) + g.seconds)
+  const games = [...sums]
+    .map(([user_game_id, seconds]) => ({ user_game_id, seconds }))
+    .toSorted((a, b) => b.seconds - a.seconds || a.user_game_id.localeCompare(b.user_game_id))
+  return {
+    unit: 'day',
+    games,
+    other_games: 0,
+    buckets: days.map((d) => ({
+      from: d.date,
+      to: d.date,
+      values: games.map(
+        (g) => d.games.find((x) => x.user_game_id === g.user_game_id)?.seconds ?? 0,
+      ),
+      other: 0,
+    })),
+  }
 }
 
 // ---------------------------------------------------------------- social

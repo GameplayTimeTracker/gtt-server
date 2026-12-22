@@ -13,6 +13,7 @@ import PageHeading from '../components/PageHeading.vue'
 import StatsChart from '../components/StatsChart.vue'
 import { browserTimeZone, formatDuration, localDay } from '../format'
 import { describeError } from '../messages'
+import { daysOf } from '../stats/layout'
 
 const RANGES = [
   { value: '7', label: '7 days' },
@@ -22,6 +23,7 @@ const RANGES = [
 
 const range = ref<(typeof RANGES)[number]['value']>('30')
 const daily = ref<DailyStats | null>(null)
+const playedDays = computed(() => (daily.value ? daysOf(daily.value) : []))
 const totals = ref<GameTotals[] | null>(null)
 const games = ref<UserGame[]>([])
 const error = ref<string | null>(null)
@@ -86,11 +88,11 @@ watch(range, () => void loadDaily())
       </div>
       <p v-if="daily === null && !error" class="muted">Loading…</p>
       <EmptyState
-        v-else-if="daily && !daily.days.some((day) => day.games.length > 0)"
+        v-else-if="daily && daily.games.length === 0"
         :icon="ChartIcon"
         title="No playtime in this range."
       />
-      <StatsChart v-else-if="daily" :days="daily.days" :game-names="gameNames" />
+      <StatsChart v-else-if="daily" :days="playedDays" :game-names="gameNames" />
     </section>
 
     <section class="panel" aria-labelledby="games-title">
