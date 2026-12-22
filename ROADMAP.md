@@ -157,6 +157,12 @@ sync, which comes with D2.
 tooling). The decisions are [ADR 0092](docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md),
 and the agreed list is [ADR 0093](docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md).
 
+**Done.** Every page of the web UI is on the shared parts of D3, in Dark and Light. The tests open every page in both
+themes and at a phone's width (`apps/cloud-web/e2e`), and `scripts/screenshots.sh` compares the pictures locally. The
+stats chart draws in the width of its panel, so its text keeps its size on a phone, and its colours stay apart in both
+themes. Not tested: a real phone or tablet (Chromium's emulation only), Firefox and Safari, a screen reader on the new
+header and side bar, and the pages against a real server with real SGDB images.
+
 - The web UI pins the `@gtt/ui` commit of D3 and moves every page onto it. What changes is ADR 0093 § 4: the header
   with a logo mark, icon nav buttons that hide on scroll down, a side bar at phone widths, icon buttons and modals for
   saves, trash, pictures and admin actions, and the layout findings of the audit.
