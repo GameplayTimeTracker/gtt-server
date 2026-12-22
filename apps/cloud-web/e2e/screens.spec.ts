@@ -333,3 +333,37 @@ test.describe('narrow', () => {
     })
   }
 })
+
+for (const [name, viewport] of [
+  ['wide', { width: 1280, height: 800 }],
+  ['phone', PHONE],
+] as const) {
+  test(`the scroll position after a link, back, forward and a reload, ${name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport)
+    const problems = await open(page, 'dark', '/games', many)
+    const position = () => page.evaluate(() => Math.round(window.scrollY))
+    await page.evaluate(() => window.scrollTo(0, 400))
+    await expect.poll(position).toBe(400)
+    // A click by script: Playwright's own click would scroll to the link first.
+    const game = page.locator(`main a[href="/games/${GAME_ID}"]`).first()
+    await game.evaluate((link: HTMLElement) => link.click())
+    await expect(page).toHaveURL(/\/games\/./)
+    await expect(page.locator('#page-heading')).toBeFocused()
+    await expect.poll(position).toBe(0)
+
+    await page.goBack()
+    await expect.poll(position).toBe(400)
+    await expect(page.locator('#page-heading')).toBeFocused()
+    await page.reload()
+    await expect.poll(position).toBe(400)
+
+    await page.goForward()
+    await expect(page).toHaveURL(/\/games\/./)
+    await expect.poll(position).toBe(0)
+    await page.goBack()
+    await expect.poll(position).toBe(400)
+    expect(problems).toEqual([])
+  })
+}

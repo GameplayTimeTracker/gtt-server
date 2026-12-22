@@ -9,7 +9,7 @@
     "test": "vitest run --configLoader runner --passWithNoTests"
   },
   "dependencies": {
-    "@gtt/ui": "github:GameplayTimeTracker/gtt-desktop#22f2b925cf9e7d68b1249e8f3980f2e5df80b29f&path:packages/ui",
+    "@gtt/ui": "github:GameplayTimeTracker/gtt-desktop#ab73c8324f6898c95891afc2510430dfddd47a9c&path:packages/ui",
     "vue": "3.5.47"
   },
   "devDependencies": {

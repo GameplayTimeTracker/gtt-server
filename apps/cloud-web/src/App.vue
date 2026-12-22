@@ -20,7 +20,8 @@ watch(
     // The first page needs no move: the page starts at its top.
     if (previous === null) return
     await nextTick()
-    document.getElementById('page-heading')?.focus()
+    // The router decides where the window is: at the top, or at the old position after Back.
+    document.getElementById('page-heading')?.focus({ preventScroll: true })
   },
 )
 
