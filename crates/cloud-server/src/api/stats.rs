@@ -306,7 +306,7 @@ mod tests {
                 let zone = stats::time_zone("UTC").unwrap();
                 let buckets = Buckets::new(day, day, StatsUnit::Day, WeekStart::Monday, &zone).unwrap();
                 let user = Uuid::now_v7();
-                let slot = Slots::stats().acquire(user).await.unwrap();
+                let slot = Slots::stats(10).acquire(user).await.unwrap();
                 read_sessions(pool.clone(), user, buckets, slot, Duration::from_millis(100)).await
             };
             assert!(read().await.unwrap().finish().games.is_empty());

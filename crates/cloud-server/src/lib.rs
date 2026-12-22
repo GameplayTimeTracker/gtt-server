@@ -123,6 +123,7 @@ impl AppState {
         let pictures = pictures::PictureStore::new(&config.data_dir);
         let sgdb_images =
             sgdb_images::ImageCache::new(&config.data_dir, config.sgdb_cache_max_bytes);
+        let stats_slots = slots::Slots::stats(config.db_max_connections);
         Self {
             db,
             config: Arc::new(config),
@@ -132,7 +133,7 @@ impl AppState {
             blobs,
             chunk_slots: Arc::new(slots::Slots::chunks()),
             commit_slots: Arc::new(slots::Slots::commits()),
-            stats_slots: Arc::new(slots::Slots::stats()),
+            stats_slots: Arc::new(stats_slots),
             download_slots: Arc::default(),
             blob_download_slots: Arc::new(downloads::DownloadSlots::blobs()),
             audit_export_slots: Arc::new(downloads::DownloadSlots::new(

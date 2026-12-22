@@ -28,8 +28,8 @@ pub const COMMIT_SLOTS_PER_USER: usize = 2;
 /// How long a commit waits for a slot before `503 snapshots.busy`.
 pub const COMMIT_SLOT_WAIT: Duration = Duration::from_secs(5);
 
-/// The slots of `GET /api/v1/stats/daily` on one replica ([ADR 0098] § 5): fewer than the connections of the pool
-/// ([`crate::config::DEFAULT_DB_MAX_CONNECTIONS`]), so long histories never keep other requests from the database.
+/// The most slots of `GET /api/v1/stats/daily` on one replica ([ADR 0098] § 5). A small connection pool gets fewer
+/// ([`stats_slots`]), so long histories never keep other requests from the database.
 ///
 /// [ADR 0098]: ../../../docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 pub const STATS_SLOTS: usize = 4;
@@ -37,6 +37,14 @@ pub const STATS_SLOTS: usize = 4;
 pub const STATS_SLOTS_PER_USER: usize = 2;
 /// How long a stats request waits for a slot before `429 rate_limited`.
 pub const STATS_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+/// The stats slots for a pool of `connections`, and those of one user: at most half of the pool, so that a request for
+/// something else always finds a connection. A pool of one connection cannot leave any.
+pub fn stats_slots(connections: u32) -> (usize, usize) {
+    let half = usize::try_from(connections / 2).unwrap_or(STATS_SLOTS);
+    let total = half.clamp(1, STATS_SLOTS);
+    (total, total.min(STATS_SLOTS_PER_USER))
+}
 
 /// Slots of one kind on this replica: a [`Semaphore`] for the replica and one per user that holds or waits for a
 /// slot, kept in memory ([ADR 0053]: a limit per replica).
@@ -72,9 +80,10 @@ impl Slots {
         Self::new(COMMIT_SLOTS, COMMIT_SLOTS_PER_USER, COMMIT_SLOT_WAIT)
     }
 
-    /// The slots of the stats over a range: [`STATS_SLOTS`], [`STATS_SLOTS_PER_USER`], [`STATS_SLOT_WAIT`].
-    pub fn stats() -> Self {
-        Self::new(STATS_SLOTS, STATS_SLOTS_PER_USER, STATS_SLOT_WAIT)
+    /// The slots of the stats over a range, for a pool of `connections`: [`stats_slots`], [`STATS_SLOT_WAIT`].
+    pub fn stats(connections: u32) -> Self {
+        let (total, per_user) = stats_slots(connections);
+        Self::new(total, per_user, STATS_SLOT_WAIT)
     }
 
     /// Takes a slot for `user`: first one of the user's, then one of the replica's, both within the wait. `None`
@@ -140,6 +149,22 @@ impl Drop for UserEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stats_slots_leave_half_of_the_pool() {
+        for (connections, slots) in [
+            (0, (1, 1)),
+            (1, (1, 1)),
+            (2, (1, 1)),
+            (3, (1, 1)),
+            (4, (2, 2)),
+            (7, (3, 2)),
+            (crate::config::DEFAULT_DB_MAX_CONNECTIONS, (4, 2)),
+            (u32::MAX, (4, 2)),
+        ] {
+            assert_eq!(stats_slots(connections), slots, "{connections}");
+        }
+    }
 
     #[tokio::test]
     async fn slots_limit_each_user_and_the_replica() {
