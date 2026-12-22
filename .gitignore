@@ -33,3 +33,8 @@ Thumbs.db
 /docker/Caddyfile
 # The operator guide tells operators to copy the example to this name and edit it (their domain and subnet)
 /docker/compose.yml
+
+# Playwright
+apps/cloud-web/test-results/
+apps/cloud-web/playwright-report/
+apps/cloud-web/e2e/__screenshots__/

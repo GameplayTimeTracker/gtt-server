@@ -107,6 +107,50 @@ jobs:
       # The build fails on forbidden template constructs, so it is part of the checks.
       - run: pnpm build
 
+  # The screenshot tests of the web UI's pages (ADR 0092, ADR 0094). In CI they only check that every page opens, in
+  # Dark, in Light and at a phone's width, with no error and no sideways scrolling: no picture is in the repository,
+  # so nothing is compared here (scripts/screenshots.sh compares locally). Keep the image tag equal to the
+  # @playwright/test version in apps/cloud-web/package.json.
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check that the container matches @playwright/test
+        run: |
+          want="v$(node -p "require('./apps/cloud-web/package.json').devDependencies['@playwright/test']")-noble"
+          grep -q "mcr.microsoft.com/playwright:$want" .github/workflows/ci.yml
+
+      - name: Screenshot tests
+        working-directory: apps/cloud-web
+        env:
+          CI: '1'
+          HOME: /root
+        run: node_modules/.bin/playwright test
+
+      - name: Keep the failures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshot-failures
+          path: apps/cloud-web/test-results/
+          retention-days: 14
+
   cloud:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -315,7 +359,7 @@ jobs:
   # The one required check for branch protection.
   ci-ok:
     if: always()
-    needs: [rust, web, cloud, docker]
+    needs: [rust, web, screenshots, cloud, docker]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
