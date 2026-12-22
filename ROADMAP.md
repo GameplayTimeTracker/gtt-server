@@ -180,8 +180,19 @@ header and side bar, and the pages against a real server with real SGDB images.
 
 - The Stats page moves from its own chart to the shared one: custom ranges, bar or line charts, bars split per game with
   a legend, and saving the chart as a PNG.
-- The stats route answers ranges of several years; today it takes at most 366 days.
+- The stats route answers ranges of several years, in place of the limit of 366 days.
 - The charts use a built-in palette. The user's own palettes come with S6.
+
+**Done.** `GET /api/v1/stats/daily` takes 1 day to 7320 days (20 years) and answers in buckets of days, weeks or months,
+with the ten most played games and the rest as one part. It has its own limits: 2 requests at a time per user, and at
+most 4 in all, never more than half of the connection pool
+([ADR 0098](docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md),
+[ADR 0102](docs/decisions/0102-d4-security-review-and-implementation-details.md)). The Stats page is on the shared chart
+of `@gtt/ui`, with the same ranges, bars or lines, a legend and the PNG as the desktop
+([ADR 0099](docs/decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md)); it reads the week's
+start from the browser and downloads the PNG in the browser. Not tested: the page against a running server, the
+download and the date fields in Firefox and Safari, a real phone, a screen reader on the chart, histories over 500 000
+sessions, a cold disk cache, and several replicas (the limits are per replica).
 
 ## S6: Theme and palette sync, and the web theme editor
 

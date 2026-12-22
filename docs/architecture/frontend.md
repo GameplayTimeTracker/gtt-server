@@ -310,6 +310,9 @@ user's user games (`cloud_user_games`), SGDB results (`assets_sgdb_search`; a no
 `declined` nothing changed ([ADR 0069]). `game.conflict` names the other game that has the
 `sgdb_id`. The dialog never opens on its own.
 
+Each suggestion, user game and search result with an SGDB ID shows its icon (`SgdbPicture`). The dialog's lists and its
+search have a request number each, so a new search cancels only its own pictures. Closing the dialog cancels both.
+
 ### Deleted games (desktop)
 
 Part of the Data section ([ADR 0050]). It lists `games_list_deleted`: each game's name, session count, total time and
@@ -330,12 +333,36 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   have `windows_exe: true` (a Windows `.exe` on Linux), the message says to add the game through its launcher's link
   (Steam, Heroic, Lutris and others) or through the `.desktop` shortcut that Wine made
   ([desktop.md § Launcher](desktop.md#launcher)).
-- **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then the
-  icon and the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds *Icon from the
-  program*, *Hero image from the icon* (needs an icon) and, only when an SGDB key is stored, *Icon and hero image from
-  SteamGridDB*. With a key, a **SteamGridDB match** part searches by name, shows the candidates with their year and
-  verified flag, and sets the game's SGDB ID only after the user confirms the wrong-pick warning. Pickers open from
-  Rust, so the page sends no path. The page reloads the game on `assets-changed`.
+- **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then one
+  row for the icon and one for the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds
+  *Icon from the program*, *Hero image from the icon* (needs an icon) and, only with an SGDB source (a stored key or
+  the cloud proxy), *Icon and hero image from SteamGridDB*. Pickers open from Rust, so the page sends no path. The
+  page reloads the game on `assets-changed`.
+  - **Picked images** ([ADR 0100]). An image that the user picked has the tag *Picked by you*. With an SGDB source it
+    has **Use the best-rated image** (`assets_use_best`); a failure says that the image stays. The two menu actions
+    that replace a pick say so in their name.
+  - **What a refresh did** (`refreshWords.ts`) is a sentence for each kind: updated, already the best one, kept because
+    the user picked it, SteamGridDB has none, or could not be loaded. The last one shows as an alert.
+  - **Choose from SteamGridDB…** (only for a game with a match) opens `SgdbChoiceDialog`: the images of
+    `assets_sgdb_choices` as a grid of buttons with their size. The current one has a tick, an outline and
+    `aria-pressed`, and it has the focus. A click calls `assets_sgdb_choose` and closes the dialog, and the focus
+    returns to the button.
+  - **SteamGridDB match**, only with an SGDB source. It searches by name and shows each result with its icon, hero
+    image, year and verified flag. It sets the game's SGDB ID only after the user confirms the wrong-pick warning.
+- **SteamGridDB pictures** (`apps/desktop/src/sgdb/`, [ADR 0100] § 1). `useSgdbPreviews()` stands for one search or one
+  dialog, and `SgdbPicture` is one picture of it: a box of a fixed size, with a placeholder until the picture is there.
+
+  ```mermaid
+  flowchart LR
+      box[SgdbPicture] -->|observed| seen{Can be seen?}
+      seen -->|yes, not asked before| ask["assets_sgdb_preview<br/>(request, sgdb_id, kind)"]
+      gone["New search, dialog closed,<br/>unmount"] --> cancel[assets_sgdb_previews_cancel]
+  ```
+
+  - A request number is never used twice: it counts up from `Date.now()`.
+  - The core loads what was asked for last first, so pictures that come into view together are asked for in reverse:
+    the icons then load from the top row down, and the heroes after them.
+  - Only `sgdb.no_key` and `sgdb.unauthorized` show a message. Every other failure is the placeholder.
 - **Sessions** (`SessionSection`, [desktop.md § Manual sessions](desktop.md#manual-sessions)). The form comes first, then
   the history. Times are in the user's local time zone and locale (`Intl`), so the page needs no zone setting.
   - **The history** (`sessions_list`). Newest first, the running session on top with its live clock (the shared
@@ -579,19 +606,23 @@ The editor saves 300 ms after the last change with `palettes_update`, as the the
 
 Two places use the import commands: Settings → Data and the banner on the library. The code is in
 `apps/desktop/src/transfer/` (the summaries, the words, the errors), `settings/DataSection.vue` and
-`library/LegacyBanner.vue`. The core does the work and asks for every confirmation in a native dialog
-([ADR 0014], [ADR 0024], [ADR 0027]). The page sends only the mode of a JSON import. It never sends a path, and
-it never confirms for the user.
+`library/LegacyBanner.vue`. The core does the work and asks for every confirmation in a native dialog ([ADR 0014],
+[ADR 0024], [ADR 0027], [ADR 0101]). The page sends only whether an export has images and the mode of an import. It
+never sends a path, and it never confirms for the user.
 
 ### Data section
 
 - **Backup toggle.** `data.backup_db_on_exit`, with a line that says what it does: a copy at most once a day, the last
   7 kept, in the backups folder of GTT's data folder. The page never shows a path.
-- **Export…** (`transfer_export_via_picker`). `true` shows a short status, `false` (the user closed the save dialog)
-  shows nothing. An error shows as an alert.
-- **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or
-  *Replace all my data*. The replace text says what it deletes and that it does not run while a game runs. The core
-  shows the confirmation, so the page adds none. `declined` and `null` (the user closed the picker) show nothing.
+- **Include images in the export** is a switch above the buttons, with a hint about the size. It is off each time the
+  page opens, and nothing stores it.
+- **Export…** (`transfer_export_via_picker(include_images)`). A status says "Saved as" with the name of the file, which
+  can differ from the chosen one, the number of images, and what was left out (images that could not be read, running
+  sessions). `null` (the user closed the save dialog) shows nothing. An error shows as an alert.
+- **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or *Replace
+  all my data*. The replace text says what it deletes, that the images go too and are not in the backup of the database,
+  and that it does not run while a game runs. The core shows the confirmation, so the page adds none. `declined` and
+  `null` (the user closed the picker) show nothing.
 - **Import from Gameplay Time Tracker 2…** (`legacy_import_via_picker`, a folder picker, [legacy-import.md]). `null`
   and `declined` show nothing. The text says that a second run adds only the save backup settings to games that are
   already imported ([ADR 0032]).
@@ -609,12 +640,13 @@ it never confirms for the user.
 The same two components show a result in both places. They hold no logic beyond words: the core sends codes, and
 `transfer/words.ts` turns each code into a plain sentence.
 
-- **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch
-  configs, process matchers, sessions, save backup configs and themes. For a replace, what was deleted, and the games
-  kept for their backups. The skipped entries grouped by kind and reason (save backup configs whose save path was
-  refused too), with a count of those that are not listed (the core lists at most 100). The settings that changed or
-  were skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play,
-  and imported games get their images in the background.
+- **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch configs,
+  process matchers, sessions, save backup configs, themes and chart palettes. For a replace, what was deleted, and the
+  games kept for their backups. The skipped entries grouped by kind and reason (save backup configs whose save path
+  was refused too), with a count of those that are not listed (the core lists at most 100). For a file with images,
+  how many it has, and how many were added, kept and skipped, with the reasons. The settings that changed or were
+  skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play, and new
+  games get the images that the file does not have in the background.
 - **`LegacySummary`** (v2 import). The games imported and their total playtime, and a list of the games that opens
   with a `<details>` element. The playtime before each game's last session became imported time, and a game with no
   usable last session says so with the reason. The skipped entries, each with its reason. The settings and themes:
@@ -627,9 +659,9 @@ The same two components show a result in both places. They hold no logic beyond 
   ([§ Security rules](#security-rules)). A summary has a title at the level that the page needs, and it is a labelled
   region. Its first sentence is a `role="status"`. Errors are `role="alert"`.
 - **Errors.** `transfer/errors.ts` words every code of the core in plain sentences: `transfer.invalid_file` (with the
-  place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version`
-  (both versions from the details), `transfer.session_running`, `transfer.backup_failed`, and `legacy.not_found`,
-  `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
+  place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version` (both
+  versions from the details), `transfer.session_running`, `transfer.backup_failed`, `transfer.export_too_large`, and
+  `legacy.not_found`, `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
 - **The release page.** `legacy.unsupported_version` carries `release_url`. The page shows the address as text only
   when it is a plain ASCII `https://` address, and never as a link. Next to it, **Open the release page** calls
   `links_open("release_v2")`: the page sends the ID, and Rust opens its own copy of the address
@@ -878,15 +910,15 @@ shows "Cannot reach the server" with a **Try again** button.
   enough for its label. One color cannot do both in a dark and a light theme with the same label color.
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
-  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
-  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and the palette UI, and
+  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers,
+  and `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and the palette UI, and
   `apps/desktop/src/transfer/contrast.test.ts` for the import UI (the summaries, the Data section and the library
-  banner).
-  `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
-  shared classes (`@gtt/ui/styles/components.css` and the desktop's `app.css`) that the part uses, and fails when one of them draws a color
-  that no pair covers. `apps/cloud-web/src/contrast.test.ts` does the same for every style of the web UI.
-  `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's section, the restore
-  dialog and the Settings section).
+  banner). `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also
+  reads the shared classes (`@gtt/ui/styles/components.css` and the desktop's `app.css`) that the part uses, and fails
+  when one of them draws a color that no pair covers. `apps/cloud-web/src/contrast.test.ts` does the same for every
+  style of the web UI. `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's
+  section, the restore dialog and the Settings section). `apps/desktop/src/sgdb/contrast.test.ts` does the same for the
+  SteamGridDB pictures, and `apps/desktop/src/cloud/contrast.test.ts` checks the mark of the server's state.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - The stats chart never uses color alone: the legend has the order of the stack, each line has a marker shape, the parts
@@ -935,8 +967,10 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0101]: ../decisions/0101-export-with-images-format-version-3.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
 [ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
