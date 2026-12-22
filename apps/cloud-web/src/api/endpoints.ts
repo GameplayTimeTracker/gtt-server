@@ -40,6 +40,7 @@ import type {
   SetQuotaRequest,
   SetRolesRequest,
   SetupRequest,
+  StatsUnit,
   StorageUsage,
   UpdateMeRequest,
   UpdateUserRequest,
@@ -47,6 +48,7 @@ import type {
   UserGame,
   UserGameDetail,
   UserStorage,
+  WeekStart,
 } from './bindings'
 import type {
   GameRetention,
@@ -116,10 +118,16 @@ export function listSessionPage(
   return api.get<SessionListPage>(`${API}/sessions${text ? `?${text}` : ''}`)
 }
 
-/** One bucket per day. `week_start` is required, but only weeks use it. */
-export const getDailyStats = (from: string, to: string, tz: string) =>
+/** `week_start` is required for every unit, but only weeks use it (ADR 0098). */
+export const getDailyStats = (
+  from: string,
+  to: string,
+  tz: string,
+  unit: StatsUnit,
+  weekStart: WeekStart,
+) =>
   api.get<DailyStats>(
-    `${API}/stats/daily?${new URLSearchParams({ from, to, tz, unit: 'day', week_start: 'monday' })}`,
+    `${API}/stats/daily?${new URLSearchParams({ from, to, tz, unit, week_start: weekStart })}`,
   )
 export const getGameTotals = (tz: string) =>
   api.get<GameTotals[]>(`${API}/stats/games?${new URLSearchParams({ tz })}`)

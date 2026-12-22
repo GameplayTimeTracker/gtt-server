@@ -2,6 +2,7 @@
 // contrast table (frontend.md § Accessibility baseline). This test keeps it that way, as the desktop's contrast tests
 // do. Every color token that a style of the web UI uses must be one of the tokens below, and every pair of them
 // that the UI draws is in the table and passes in both built-in themes.
+import { chartCssVars, contrastOfColors, DEFAULT_PALETTE, panelColor } from '@gtt/ui/chart'
 import {
   checkContrast,
   CONTRAST_PAIRS,
@@ -29,9 +30,6 @@ const DRAWN: readonly (readonly [foreground: TokenPath, background: TokenPath, d
   ['colors.buttonText', 'colors.buttonNegative', 'the plain-HTTP banner'],
   ['colors.buttonText', 'colors.buttonPositive', 'the tick of the current picture'],
   ['colors.buttonPositive', 'colors.surface', 'the outline of the current picture'],
-  ['colors.running', 'colors.surface', 'a game in the stats chart'],
-  ['colors.progressStart', 'colors.surface', 'a game in the stats chart'],
-  ['colors.progressEnd', 'colors.surface', 'a game in the stats chart'],
   ['colors.focusRing', 'colors.background', 'the focus ring'],
   ['colors.focusRing', 'colors.surface', 'the focus ring in panels'],
 ]
@@ -102,6 +100,23 @@ describe('the colors the web UI draws', () => {
     for (const [foreground, background] of DRAWN) {
       const result = results.find((r) => r.foreground === foreground && r.background === background)
       expect(result?.passes, `${foreground} on ${background}: ${result?.ratio}`).toBe(true)
+    }
+  })
+})
+
+// The chart's colors come from the palette, not from the theme. What the web UI applies must be seen on its panels.
+describe.each([
+  ['Dark', DARK_THEME],
+  ['Light', LIGHT_THEME],
+])('the default chart palette on %s', (_, theme) => {
+  it('gives every mark an edge of 3:1 on a panel', () => {
+    const panel = panelColor(theme.colors.surface, theme.colors.background)
+    const edges = chartCssVars(DEFAULT_PALETTE.colors, panel).filter(([name]) =>
+      name.startsWith('--chart-edge-'),
+    )
+    expect(edges).toHaveLength(11)
+    for (const [, edge] of edges) {
+      expect(contrastOfColors(edge, panel)).toBeGreaterThanOrEqual(3)
     }
   })
 })

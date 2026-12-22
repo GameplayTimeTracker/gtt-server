@@ -337,6 +337,28 @@ html {
 }
 
 /*
+ * The table of the shared chart (`@gtt/ui/chart`, in its `figure`) brings its own look. These take back what the rules
+ * above would add to it: tall rows, a header's line under each date, and headers that cannot wrap a long game name.
+ */
+.figure .table th,
+.figure .table td {
+  height: auto;
+}
+
+.figure .table tbody th,
+.figure .table tfoot th {
+  border-bottom: 0;
+}
+
+.figure .table tbody tr:not(:last-child) th {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.figure .table thead th {
+  white-space: normal;
+}
+
+/*
  * At a phone's width a table with many columns becomes a list: a row is a block, and each cell is a line with the
  * name of its column (`data-label`). Only the drawing changes: the markup stays a table.
  */

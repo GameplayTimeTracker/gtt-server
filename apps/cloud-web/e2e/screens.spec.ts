@@ -72,6 +72,34 @@ const choosePicture: Action = async (page) => {
   await page.getByText(/^Square of/).waitFor()
 }
 
+const many: Scenario = { manyGames: true }
+
+/** The chart draws the range that the page asks for: its caption says when the answer is there. */
+const captioned = (page: Page, range: RegExp): Promise<void> =>
+  expect(page.locator('figcaption')).toContainText(range)
+
+const kind =
+  (name: 'Month' | 'Year', range: RegExp): Action =>
+  async (page) => {
+    await press(name)(page)
+    await captioned(page, range)
+  }
+
+const custom =
+  (from: string, to: string): Action =>
+  async (page) => {
+    await press('Custom')(page)
+    await page.getByLabel('From', { exact: true }).fill(from)
+    await page.getByLabel('To', { exact: true }).fill(to)
+  }
+
+const customRange =
+  (from: string, to: string, range: RegExp): Action =>
+  async (page) => {
+    await custom(from, to)(page)
+    await captioned(page, range)
+  }
+
 const SHOTS: Shot[] = [
   ['setup', '/setup', { setup: true }],
   ['login', '/login', loggedOut],
@@ -92,7 +120,58 @@ const SHOTS: Shot[] = [
   ['trash', '/saves/trash'],
   ['trash-purge', '/saves/trash', {}, inDialog(/^Delete/)],
   ['sessions', '/sessions'],
-  ['stats', '/stats'],
+  // The fixed "now" is a Monday: the week before it has more to show.
+  [
+    'stats',
+    '/stats',
+    many,
+    async (page) => {
+      await press(/^Previous/)(page)
+      await captioned(page, /14 to 20 December 2026/)
+    },
+  ],
+  ['stats-month', '/stats', many, kind('Month', /1 to 31 December 2026/)],
+  ['stats-year', '/stats', many, kind('Year', /per week, 1 January to 31 December 2026/)],
+  [
+    'stats-years',
+    '/stats',
+    many,
+    customRange('2022-01-01', '2026-12-21', /per month, 1 January 2022/),
+  ],
+  [
+    'stats-day',
+    '/stats',
+    many,
+    customRange('2026-12-19', '2026-12-19', /per day, 19 December 2026/),
+  ],
+  [
+    'stats-line',
+    '/stats',
+    many,
+    async (page) => {
+      await kind('Month', /1 to 31 December 2026/)(page)
+      await press('Line')(page)
+    },
+  ],
+  [
+    'stats-table',
+    '/stats',
+    many,
+    async (page) => {
+      await press(/^Previous/)(page)
+      await captioned(page, /14 to 20 December 2026/)
+      await page.getByText('Show as table').click()
+    },
+  ],
+  [
+    'stats-range-invalid',
+    '/stats',
+    many,
+    async (page) => {
+      await custom('2026-12-20', '2026-12-01')(page)
+      await page.getByRole('alert').waitFor()
+    },
+  ],
   ['devices', '/devices'],
   ['devices-rename', '/devices', {}, press(/^Rename/)],
   ['devices-revoke', '/devices', {}, inDialog(/^Revoke/)],
@@ -146,13 +225,15 @@ const SHOTS: Shot[] = [
 ]
 
 /** Between a phone and a wide window: the nav items are icons (AppHeader.vue). */
-const NARROW_SHOTS: Shot[] = SHOTS.filter(([name]) =>
-  ['games', 'save', 'stats', 'admin-users', 'admin-audit'].includes(name),
+const NARROW_SHOTS: Shot[] = SHOTS.filter(
+  ([name]) =>
+    name.startsWith('stats') ||
+    ['games', 'save', 'empty-stats', 'admin-users', 'admin-audit'].includes(name),
 )
 
 /** The phone shots: the states that change at a phone's width. */
 const PHONE_SHOTS: Shot[] = [
-  ...SHOTS.filter(([name]) => !name.startsWith('empty-')),
+  ...SHOTS.filter(([name]) => !name.startsWith('empty-') || name === 'empty-stats'),
   ['menu', '/games', {}, press('Open the menu')],
   ['picture-row', '/profile', {}, press(/^Picture from/)],
 ]

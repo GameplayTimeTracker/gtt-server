@@ -1,108 +1,225 @@
 <script setup lang="ts">
-// Stats: a daily stacked chart for the last 7, 30 or 90 days, and the totals per game. The server counts the days in
-// the time zone that the browser sends (ADR 0022, ADR 0048). Read-only.
+// Stats (frontend.md § Cloud web UI): the playtime chart of one range, as bars or lines, split per game, and the
+// all-time totals per game. The server splits the days in the time zone that the browser sends (ADR 0022, ADR 0098)
+// and the chart is the shared one (ADR 0099). Read-only; nothing about the view is stored.
+import {
+  civilDateOf,
+  formatRange,
+  PlaytimeChart,
+  RANGE_KINDS,
+  unitForRange,
+  type ChartType,
+} from '@gtt/ui/chart'
 import { EmptyState, SegmentedControl } from '@gtt/ui/components'
 import ChartIcon from '@gtt/ui/icons/chart.svg?component'
+import DownloadIcon from '@gtt/ui/icons/download.svg?component'
 import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
-import { computed, onMounted, ref, watch } from 'vue'
-import type { DailyStats, GameTotals, UserGame } from '../api/bindings'
+import { computed, onMounted, ref, useId, watch } from 'vue'
+import type { GameTotals, UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
-import { getDailyStats, getGameTotals, listUserGames } from '../api/endpoints'
+import { getGameTotals, listUserGames } from '../api/endpoints'
 import GameIcon from '../components/GameIcon.vue'
 import PageHeading from '../components/PageHeading.vue'
-import StatsChart from '../components/StatsChart.vue'
-import { browserTimeZone, formatDuration, localDay } from '../format'
+import { useNow } from '../composables/useNow'
+import { browserTimeZone, formatDuration } from '../format'
 import { describeError } from '../messages'
-import { daysOf } from '../stats/layout'
+import { hasPlaytime, toChartData } from '../stats/chartData'
+import { useDailyStats } from '../stats/useDailyStats'
+import { usePicture } from '../stats/usePicture'
+import { useRange, type PageRangeKind } from '../stats/useRange'
+import { browserWeekStart } from '../stats/weekStart'
 
-const RANGES = [
-  { value: '7', label: '7 days' },
-  { value: '30', label: '30 days' },
-  { value: '90', label: '90 days' },
+const KIND_LABELS: Record<PageRangeKind, string> = {
+  week: 'Week',
+  month: 'Month',
+  year: 'Year',
+  custom: 'Custom',
+}
+const KIND_OPTIONS = ([...RANGE_KINDS, 'custom'] as const).map((value) => ({
+  value,
+  label: KIND_LABELS[value],
+}))
+const TYPE_OPTIONS = [
+  { value: 'bar', label: 'Bar' },
+  { value: 'line', label: 'Line' },
 ] as const
 
-const range = ref<(typeof RANGES)[number]['value']>('30')
-const daily = ref<DailyStats | null>(null)
-const playedDays = computed(() => (daily.value ? daysOf(daily.value) : []))
-const totals = ref<GameTotals[] | null>(null)
-const games = ref<UserGame[]>([])
-const error = ref<string | null>(null)
-let generation = 0
-
-const gameNames = computed(() => new Map(games.value.map((g) => [g.id, g.display_name])))
-const perGame = computed(() =>
-  (totals.value ?? [])
-    .map((t) => ({
-      id: t.user_game_id,
-      name: gameNames.value.get(t.user_game_id) ?? 'Unknown game',
-      sgdbId: games.value.find((g) => g.id === t.user_game_id)?.sgdb_id ?? null,
-      seconds: t.totals.total_seconds,
-    }))
-    .toSorted((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name)),
+const ids = { from: useId(), to: useId(), problem: useId() }
+const weekStart = browserWeekStart()
+const now = useNow()
+/** The date now in the browser's zone. */
+const today = computed(() => civilDateOf(now.value, browserTimeZone()))
+const { kind, setKind, range, from, to, problem, step, showToday, atToday, isNewest } = useRange(
+  today,
+  weekStart,
 )
+const selectedKind = computed({ get: () => kind.value, set: setKind })
+const rangeText = computed(() => formatRange(range.value))
+/** What the step buttons move by. */
+const stepName = computed(() => (kind.value === 'custom' ? 'range' : kind.value))
+const type = ref<ChartType>('bar')
+const unit = computed(() => unitForRange(range.value.from, range.value.to))
 
-/** The last `days` local days, today included, as `YYYY-MM-DD`. */
-function dateRange(days: number): { from: string; to: string } {
-  const today = new Date()
-  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1))
-  return { from: localDay(start), to: localDay(today) }
-}
+const {
+  daily,
+  error: dailyError,
+  reload: reloadDaily,
+} = useDailyStats(() => ({ ...range.value, unit: unit.value, weekStart }))
 
-async function loadDaily(): Promise<void> {
-  const mine = ++generation
-  daily.value = null
-  const { from, to } = dateRange(Number(range.value))
+/** `null` until the first answer. The chart needs the names, so it waits for them. */
+const games = ref<UserGame[] | null>(null)
+const totals = ref<GameTotals[] | null>(null)
+const listError = ref<string | null>(null)
+
+async function loadLists(): Promise<void> {
+  listError.value = null
   try {
-    const answer = await getDailyStats(from, to, browserTimeZone())
-    if (mine === generation) daily.value = answer
-  } catch (thrown) {
-    if (!isApiError(thrown)) throw thrown
-    if (mine === generation) error.value = describeError(thrown)
-  }
-}
-
-onMounted(async () => {
-  const tz = browserTimeZone()
-  void loadDaily()
-  try {
-    const [list, perGameTotals] = await Promise.all([listUserGames(), getGameTotals(tz)])
+    const [list, perGameTotals] = await Promise.all([
+      listUserGames(),
+      getGameTotals(browserTimeZone()),
+    ])
     games.value = list
     totals.value = perGameTotals
   } catch (thrown) {
     if (!isApiError(thrown)) throw thrown
-    error.value = describeError(thrown)
+    listError.value = describeError(thrown)
   }
+}
+onMounted(loadLists)
+
+const chartData = computed(() => {
+  const shown = daily.value
+  if (shown === null || (games.value === null && listError.value === null)) return null
+  return toChartData(shown.answer, games.value ?? [], today.value, shown.weekStart)
 })
-watch(range, () => void loadDaily())
+const played = computed(() => chartData.value !== null && hasPlaytime(chartData.value))
+/** The range of the answer on the screen, which can be an older one while a new one loads. */
+const shownRange = computed(() => (daily.value ? formatRange(daily.value) : rangeText.value))
+
+const chart = ref<InstanceType<typeof PlaytimeChart> | null>(null)
+const { saving, error: pictureError, save } = usePicture()
+
+function saveImage(): void {
+  const shown = daily.value
+  const component = chart.value
+  if (shown === null || component === null) return
+  void save(() => component.toPng(), shown.from, shown.to)
+}
+// What was said about a picture is about the chart that was there.
+watch([range, type], () => (pictureError.value = null))
+
+const perGame = computed(() =>
+  (totals.value ?? [])
+    .map((t) => {
+      const game = games.value?.find((g) => g.id === t.user_game_id)
+      return {
+        id: t.user_game_id,
+        name: game?.display_name ?? 'Unknown game',
+        sgdbId: game?.sgdb_id ?? null,
+        seconds: t.totals.total_seconds,
+      }
+    })
+    .toSorted((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name)),
+)
 </script>
 
 <template>
   <section class="page">
     <PageHeading>Stats</PageHeading>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
     <section class="panel" aria-labelledby="daily-title">
       <div class="panel-head">
-        <h2 id="daily-title">Per day</h2>
-        <SegmentedControl v-model="range" label="Range" :options="RANGES" />
+        <h2 id="daily-title">Playtime per {{ chartData?.unit ?? unit }}</h2>
+        <SegmentedControl v-model="selectedKind" label="Range" :options="KIND_OPTIONS" />
       </div>
-      <p v-if="daily === null && !error" class="muted">Loading…</p>
+
+      <div class="move" role="group" aria-label="Move through time">
+        <p class="move__range" role="status">{{ rangeText }}</p>
+        <button type="button" class="btn btn--quiet move__previous" @click="step(-1)">
+          <span>Previous <span class="move__unit">{{ stepName }}</span></span>
+        </button>
+        <button
+          type="button"
+          class="btn btn--quiet move__next"
+          :disabled="isNewest"
+          @click="step(1)"
+        >
+          <span>Next <span class="move__unit">{{ stepName }}</span></span>
+        </button>
+        <button
+          type="button"
+          class="btn btn--quiet move__today"
+          :disabled="atToday"
+          @click="showToday"
+        >
+          Today
+        </button>
+      </div>
+
+      <div v-if="kind === 'custom'" class="dates">
+        <div class="field">
+          <label class="field__label" :for="ids.from">From</label>
+          <input
+            :id="ids.from"
+            v-model="from"
+            type="date"
+            class="input"
+            :aria-invalid="problem !== null"
+            :aria-describedby="problem ? ids.problem : undefined"
+          />
+        </div>
+        <div class="field">
+          <label class="field__label" :for="ids.to">To</label>
+          <input
+            :id="ids.to"
+            v-model="to"
+            type="date"
+            class="input"
+            :aria-invalid="problem !== null"
+            :aria-describedby="problem ? ids.problem : undefined"
+          />
+        </div>
+      </div>
+      <p v-if="problem" :id="ids.problem" class="alert" role="alert">{{ problem }}</p>
+
+      <div class="panel-head">
+        <SegmentedControl v-model="type" label="Chart type" :options="TYPE_OPTIONS" />
+        <button
+          type="button"
+          class="btn btn--quiet"
+          :disabled="saving || !played"
+          @click="saveImage"
+        >
+          <DownloadIcon class="icon" />
+          Save as image
+        </button>
+      </div>
+      <p v-if="pictureError" class="alert" role="alert">{{ pictureError }}</p>
+
+      <p v-if="dailyError" class="alert" role="alert">
+        {{ dailyError }}
+        <button type="button" class="btn btn--quiet" @click="reloadDaily">Try again</button>
+      </p>
+      <!-- No playtime in the range: the empty state, not an empty chart (ADR 0093). -->
       <EmptyState
-        v-else-if="daily && daily.games.length === 0"
+        v-else-if="chartData && !played"
         :icon="ChartIcon"
-        title="No playtime in this range."
-      />
-      <StatsChart v-else-if="daily" :days="playedDays" :game-names="gameNames" />
+        :title="`No playtime in ${shownRange}`"
+      >
+        Choose another range.
+      </EmptyState>
+      <PlaytimeChart v-else-if="chartData" ref="chart" :data="chartData" :type="type" />
+      <p v-else class="muted" role="status">Loading…</p>
     </section>
 
     <section class="panel" aria-labelledby="games-title">
       <h2 id="games-title">All time, per game</h2>
-      <p v-if="totals === null && !error" class="muted">Loading…</p>
-      <EmptyState
-        v-else-if="perGame.length === 0 && totals"
-        :icon="GamepadIcon"
-        title="No games yet."
-      >
+      <p v-if="listError" class="alert" role="alert">
+        {{ listError }}
+        <button type="button" class="btn btn--quiet" @click="loadLists">Try again</button>
+      </p>
+      <p v-else-if="totals === null" class="muted">Loading…</p>
+      <EmptyState v-else-if="perGame.length === 0" :icon="GamepadIcon" title="No games yet.">
         They appear here after a desktop app syncs with this server.
       </EmptyState>
       <ul v-else class="rows">
@@ -117,3 +234,63 @@ watch(range, () => void loadDaily())
     </section>
   </section>
 </template>
+
+<style scoped>
+.move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.move__range {
+  order: 1;
+  min-width: 14rem;
+  margin: 0;
+  text-align: center;
+  font-weight: 600;
+}
+
+.move__next {
+  order: 2;
+}
+
+.move__today {
+  order: 3;
+}
+
+.dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+
+/* A phone has no room for the range between its buttons: it takes a line of its own, above them. The buttons show no
+   unit there, which stays in their names for a screen reader. */
+@media (max-width: 47.99rem) {
+  .move {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .move__unit {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .move__range {
+    order: -1;
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .dates {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    gap: 0.75rem;
+  }
+}
+</style>

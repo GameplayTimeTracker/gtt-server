@@ -17,6 +17,8 @@ export interface Scenario {
   mustChange?: boolean
   registration?: Api.RegistrationMode
   tls?: boolean
+  /** More games than the chart gives a color of their own, with a few years of history. */
+  manyGames?: boolean
 }
 
 /** The fixed "now" of every shot; the browser clock is set to it too. */
@@ -324,54 +326,100 @@ function totalsOf(ug: string): Api.Totals {
   }
 }
 
-function dailyStats(from: string, to: string, scenario: Scenario): Api.DailyStats {
-  // Eight games at most, so there are never others. The page asks for days only.
-  const days: { date: string; games: Api.GameSeconds[] }[] = []
+/** Games that only the stats page knows, so that the chart has "Other games". */
+const STATS_GAMES = [
+  'Saltmarsh Signal',
+  'Tin Kingdom',
+  'Afterglow Alley',
+  'The Cartographer of Very Long Winter Evenings: Definitive Edition',
+  'Kestrel Run',
+  'Nine Lamps',
+].map((name, i) => ({ ug: uuid('57a7', i + 1), name }))
+
+const STATS_USER_GAMES: Api.UserGame[] = STATS_GAMES.map((g) => ({
+  id: g.ug,
+  display_name: g.name,
+  game_id: uuid('ca7b', 1),
+  sgdb_id: null,
+  verified: false,
+  created_at: '2026-04-01T12:00:00Z',
+}))
+
+const STATS_TOTALS: Api.GameTotals[] = STATS_GAMES.map((g, i) => {
+  const seconds = (STATS_GAMES.length - i) * 5 * 3600
+  return {
+    user_game_id: g.ug,
+    totals: {
+      total_seconds: seconds,
+      sources: { tracked: seconds, manual: 0, imported: 0, offset: 0 },
+      session_count: 10,
+      last_played: '2026-11-02T21:00:00Z',
+    },
+  }
+})
+
+/** The first day with playtime of the invented history. */
+const FIRST_PLAY = '2023-03-04'
+
+/** The seconds of each game on one day. The same day always gets the same ones. */
+function playOn(date: string, scenario: Scenario): [id: string, seconds: number][] {
+  if (scenario.empty || date < FIRST_PLAY || date > iso(NOW).slice(0, 10)) return []
+  const ids = [
+    ...GAMES.map((g) => g.ug),
+    ...(scenario.manyGames ? STATS_GAMES.map((g) => g.ug) : []),
+  ]
+  const r = rng(hash(date))
+  const games: [string, number][] = []
+  const count = r() < 0.15 ? 0 : 1 + Math.floor(r() * 3)
+  for (let i = 0; i < count; i++) {
+    // The first games are played the most.
+    const id = ids[Math.floor(r() * r() * ids.length)]!
+    games.push([id, Math.floor(600 + r() * 7200)])
+  }
+  return games
+}
+
+/** The first day of the bucket that holds `date`. */
+function bucketStart(date: string, unit: Api.StatsUnit, weekStart: Api.WeekStart): string {
+  if (unit === 'day') return date
+  if (unit === 'month') return `${date.slice(0, 8)}01`
+  const day = Date.parse(`${date}T12:00:00Z`)
+  const first = { sunday: 0, monday: 1, saturday: 6 }[weekStart]
+  return iso(day - ((new Date(day).getUTCDay() - first + 7) % 7) * DAY).slice(0, 10)
+}
+
+function dailyStats(query: URLSearchParams, scenario: Scenario): Api.DailyStats {
+  const [from, to] = [query.get('from')!, query.get('to')!]
+  const unit = query.get('unit') as Api.StatsUnit
+  const weekStart = query.get('week_start') as Api.WeekStart
+  const buckets: { from: string; to: string; games: Map<string, number> }[] = []
+  const totals = new Map<string, number>()
+  let key = ''
   for (let d = Date.parse(`${from}T12:00:00Z`); d <= Date.parse(`${to}T12:00:00Z`); d += DAY) {
     const date = iso(d).slice(0, 10)
-    const r = rng(hash(date))
-    const games: Api.GameSeconds[] = []
-    if (scenario.empty) {
-      days.push({ date, games })
-      continue
+    if (bucketStart(date, unit, weekStart) !== key) {
+      key = bucketStart(date, unit, weekStart)
+      buckets.push({ from: date, to: date, games: new Map() })
     }
-    const own = SESSIONS.filter((s) => iso(Date.parse(s.started_at) + HOUR).slice(0, 10) === date)
-    if (d > NOW - 42 * DAY) {
-      for (const s of own) {
-        const seconds = (Date.parse(s.ended_at) - Date.parse(s.started_at)) / 1000
-        const found = games.find((g) => g.user_game_id === s.user_game_id)
-        if (found) found.seconds += seconds
-        else games.push({ user_game_id: s.user_game_id, seconds })
-      }
-    } else if (r() < 0.75) {
-      const count = 1 + Math.floor(r() * 3)
-      const used = new Set()
-      for (let i = 0; i < count; i++) {
-        const gi = Math.floor(Math.pow(r(), 1.5) * 7)
-        if (used.has(gi)) continue
-        used.add(gi)
-        games.push({ user_game_id: game(gi).ug, seconds: (15 + Math.floor(r() * 170)) * 60 })
-      }
+    const bucket = buckets.at(-1)!
+    bucket.to = date
+    for (const [id, seconds] of playOn(date, scenario)) {
+      bucket.games.set(id, (bucket.games.get(id) ?? 0) + seconds)
+      totals.set(id, (totals.get(id) ?? 0) + seconds)
     }
-    days.push({ date, games })
   }
-  const sums = new Map<string, number>()
-  for (const g of days.flatMap((d) => d.games))
-    sums.set(g.user_game_id, (sums.get(g.user_game_id) ?? 0) + g.seconds)
-  const games = [...sums]
-    .map(([user_game_id, seconds]) => ({ user_game_id, seconds }))
-    .toSorted((a, b) => b.seconds - a.seconds || a.user_game_id.localeCompare(b.user_game_id))
+  const ranked = [...totals].toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const top = ranked.slice(0, 10).map(([user_game_id, seconds]) => ({ user_game_id, seconds }))
+  const rest = ranked.slice(10).map(([id]) => id)
   return {
-    unit: 'day',
-    games,
-    other_games: 0,
-    buckets: days.map((d) => ({
-      from: d.date,
-      to: d.date,
-      values: games.map(
-        (g) => d.games.find((x) => x.user_game_id === g.user_game_id)?.seconds ?? 0,
-      ),
-      other: 0,
+    unit,
+    games: top,
+    other_games: rest.length,
+    buckets: buckets.map((bucket) => ({
+      from: bucket.from,
+      to: bucket.to,
+      values: top.map((g) => bucket.games.get(g.user_game_id) ?? 0),
+      other: rest.reduce((sum, id) => sum + (bucket.games.get(id) ?? 0), 0),
     })),
   }
 }
@@ -840,7 +888,10 @@ export function answer(method: string, rawUrl: string, scenario: Scenario = {}):
       ],
     })
 
-  if (key === 'GET /user-games') return ok(empty ? [] : GAMES.map(userGame))
+  if (key === 'GET /user-games')
+    return ok(
+      empty ? [] : [...GAMES.map(userGame), ...(scenario.manyGames ? STATS_USER_GAMES : [])],
+    )
   if ((m = path.match(/^\/user-games\/([^/]+)$/)) && method === 'GET') {
     const i = GAMES.findIndex((g) => g.ug === m?.[1])
     if (i < 0) return err(404, 'not_found', 'No such game')
@@ -863,14 +914,17 @@ export function answer(method: string, rawUrl: string, scenario: Scenario = {}):
       next_before: list.length > 30 ? list[29]!.started_at : null,
     })
   }
-  if (key === 'GET /stats/daily') return ok(dailyStats(q.get('from')!, q.get('to')!, scenario))
+  if (key === 'GET /stats/daily') return ok(dailyStats(q, scenario))
   if (key === 'GET /stats/games')
     return ok(
       empty
         ? []
-        : GAMES.map((g) => ({ user_game_id: g.ug, totals: totalsOf(g.ug) })).filter(
-            (t) => t.totals.total_seconds > 0,
-          ),
+        : [
+            ...GAMES.map((g) => ({ user_game_id: g.ug, totals: totalsOf(g.ug) })).filter(
+              (t) => t.totals.total_seconds > 0,
+            ),
+            ...(scenario.manyGames ? STATS_TOTALS : []),
+          ],
     )
 
   if (key === 'GET /devices') return ok(empty ? [] : DEVICES)

@@ -195,8 +195,8 @@ importers:
   apps/cloud-web:
     dependencies:
       '@gtt/ui':
-        specifier: github:GameplayTimeTracker/gtt-desktop#c6a4fe567b5b8137b7a813411d17325544e1731f&path:packages/ui
-        version: https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/c6a4fe567b5b8137b7a813411d17325544e1731f#path:packages/ui(vue@3.5.47(typescript@6.0.3))
+        specifier: github:GameplayTimeTracker/gtt-desktop#09f2a2f4d1cdd248972b60cebd5f70e9373ab1f7&path:packages/ui
+        version: https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/09f2a2f4d1cdd248972b60cebd5f70e9373ab1f7#path:packages/ui(vue@3.5.47(typescript@6.0.3))
       vue:
         specifier: 3.5.47
         version: 3.5.47(typescript@6.0.3)
@@ -260,8 +260,8 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@gtt/ui@https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/c6a4fe567b5b8137b7a813411d17325544e1731f#path:packages/ui':
-    resolution: {gitHosted: true, integrity: sha512-yfgOGuyQktwutyjDZnIGJw6IUFuq2jrfvNUdrSeQ+d8e2jtBi4H31JV2COVm+ozKIpQe1nQqgwa13RbVtKUb7A==, path: packages/ui, tarball: https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/c6a4fe567b5b8137b7a813411d17325544e1731f}
+  '@gtt/ui@https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/09f2a2f4d1cdd248972b60cebd5f70e9373ab1f7#path:packages/ui':
+    resolution: {gitHosted: true, integrity: sha512-dEY0rfobhW3DFVNyrxvIMG/jMwoK2jLodmTRVYGxspYmbRczOUBcwU2KGuDojJxDNbgyr/b16A/jmwFP8KDLyA==, path: packages/ui, tarball: https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/09f2a2f4d1cdd248972b60cebd5f70e9373ab1f7}
     version: 0.0.0
     peerDependencies:
       vue: ^3.5.47
@@ -1362,7 +1362,7 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
-  '@gtt/ui@https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/c6a4fe567b5b8137b7a813411d17325544e1731f#path:packages/ui(vue@3.5.47(typescript@6.0.3))':
+  '@gtt/ui@https://codeload.github.com/GameplayTimeTracker/gtt-desktop/tar.gz/09f2a2f4d1cdd248972b60cebd5f70e9373ab1f7#path:packages/ui(vue@3.5.47(typescript@6.0.3))':
     dependencies:
       vue: 3.5.47(typescript@6.0.3)
 
