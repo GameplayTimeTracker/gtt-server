@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // Admin: one user's saves (ADR 0064, ADR 0065). The user's games are listed without an unlock. **Open saves…** opens
-// a dialog that says the access is logged and lasts 15 minutes, and asks for `<username>/<game display name>`; its
+// a modal that says the access is logged and lasts 15 minutes, and asks for `<username>/<game display name>`; its
 // button stays disabled until the text matches exactly. After the unlock the page lists every snapshot of the game
 // (the trash included, marked), their file lists and Download zip, with the time left. When the time runs out, or the
 // server says the unlock has ended, the page goes back to the dialog.
+import { EmptyState, ModalDialog } from '@gtt/ui/components'
+import HardDriveIcon from '@gtt/ui/icons/hard-drive.svg?component'
+import LockIcon from '@gtt/ui/icons/lock.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AdminUserGame, AdminUserGames, Snapshot } from '../../api/bindings'
@@ -29,7 +32,6 @@ const status = ref<string | null>(null)
 
 /** The game whose dialog is open. */
 const asking = ref<AdminUserGame | null>(null)
-const dialog = ref<HTMLElement | null>(null)
 const typed = ref('')
 const unlocking = ref(false)
 const dialogError = ref<string | null>(null)
@@ -74,12 +76,10 @@ async function load(): Promise<void> {
   }
 }
 
-async function ask(game: AdminUserGame): Promise<void> {
+function ask(game: AdminUserGame): void {
   asking.value = game
   typed.value = ''
   dialogError.value = null
-  await nextTick()
-  dialog.value?.querySelector('input')?.focus()
 }
 
 async function cancel(): Promise<void> {
@@ -112,7 +112,7 @@ async function expire(): Promise<void> {
   if (!game) return
   setUnlock(game.id, null)
   status.value = `The access to the saves of ${game.display_name} has ended. Type the confirmation again to open them for another 15 minutes.`
-  await ask(game)
+  ask(game)
 }
 
 function setUnlock(gameId: string, expiresAt: string | null): void {
@@ -178,7 +178,7 @@ async function unlock(): Promise<void> {
 async function open(game: AdminUserGame): Promise<void> {
   status.value = null
   const until = liveUntil(game)
-  if (until === null) await ask(game)
+  if (until === null) ask(game)
   else await view(game, until)
 }
 
@@ -212,9 +212,13 @@ onBeforeUnmount(stopTicker)
         Names and sizes need no unlock. To see the snapshots of a game, open its saves: each opening
         and each download is written to the audit log.
       </p>
-      <p v-if="data.user_games.length === 0" class="muted">This user has no games.</p>
+      <EmptyState
+        v-if="data.user_games.length === 0"
+        :icon="HardDriveIcon"
+        title="This user has no games."
+      />
       <div v-else class="table-wrap">
-        <table class="table">
+        <table class="table table--stack">
           <caption class="visually-hidden">
             Games of
             {{ data.username }}
@@ -231,12 +235,16 @@ onBeforeUnmount(stopTicker)
           </thead>
           <tbody>
             <tr v-for="game in data.user_games" :key="game.id">
-              <td>{{ game.display_name }}</td>
-              <td>{{ game.snapshot_count }}</td>
-              <td>{{ game.trashed_snapshot_count }}</td>
-              <td>{{ formatBytes(game.total_bytes) }}</td>
-              <td>{{ game.latest_snapshot_at ? formatDateTime(game.latest_snapshot_at) : '-' }}</td>
               <td>
+                <strong>{{ game.display_name }}</strong>
+              </td>
+              <td data-label="Snapshots">{{ game.snapshot_count }}</td>
+              <td data-label="In the trash">{{ game.trashed_snapshot_count }}</td>
+              <td class="nowrap" data-label="Size">{{ formatBytes(game.total_bytes) }}</td>
+              <td class="nowrap" data-label="Newest">
+                {{ game.latest_snapshot_at ? formatDateTime(game.latest_snapshot_at) : '—' }}
+              </td>
+              <td class="table__actions">
                 <button
                   :id="`open-${game.id}`"
                   type="button"
@@ -253,56 +261,57 @@ onBeforeUnmount(stopTicker)
       </div>
     </section>
 
-    <section
+    <ModalDialog
       v-if="data && asking"
-      ref="dialog"
-      class="panel dialog"
-      role="dialog"
-      aria-labelledby="unlock-title"
-      aria-describedby="unlock-text"
-      @keydown.escape="cancel"
+      :key="asking.id"
+      :title="`Open the saves of ${asking.display_name}`"
+      :icon="LockIcon"
+      :busy="unlocking"
+      @close="cancel"
     >
-      <h2 id="unlock-title">Open the saves of {{ asking.display_name }}</h2>
-      <div id="unlock-text">
-        <p>
-          Opening another user's saves is written to the audit log, with your account, and so is
-          each zip you download. The access lasts 15 minutes.
-        </p>
-        <p>To confirm, type <code class="confirm-text">{{ expected }}</code></p>
-      </div>
-      <form class="form" novalidate @submit.prevent="unlock">
+      <p>
+        Opening another user's saves is written to the audit log, with your account, and so is each
+        zip you download. The access lasts 15 minutes.
+      </p>
+      <p>To confirm, type <code class="confirm-text">{{ expected }}</code></p>
+      <form id="unlock-form" class="form" novalidate @submit.prevent="unlock">
         <TextField
           v-model="typed"
           label="Confirmation"
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
+          data-autofocus
           :error="dialogError"
         />
-        <div class="form-actions">
-          <button type="submit" class="btn btn--negative" :disabled="!matches || unlocking">
-            Open saves
-          </button>
-          <button type="button" class="btn btn--quiet" :disabled="unlocking" @click="cancel">
-            Cancel
-          </button>
-        </div>
       </form>
-    </section>
+      <template #actions>
+        <button type="button" class="btn btn--quiet" :disabled="unlocking" @click="cancel">
+          Cancel
+        </button>
+        <button type="submit" form="unlock-form" class="btn" :disabled="!matches || unlocking">
+          Open saves
+        </button>
+      </template>
+    </ModalDialog>
 
     <section v-if="viewing" class="panel" aria-labelledby="snapshots-title">
-      <h2 id="snapshots-title">Snapshots of {{ viewing.game.display_name }}</h2>
-      <p>
-        <span role="timer" aria-live="off">Time left: {{ timeLeft }}</span>
-        <button type="button" class="btn btn--quiet" @click="close">Close</button>
-      </p>
+      <div class="panel-head">
+        <h2 id="snapshots-title">Snapshots of {{ viewing.game.display_name }}</h2>
+        <div class="time-left">
+          <span role="timer" aria-live="off">Time left: {{ timeLeft }}</span>
+          <button type="button" class="btn btn--quiet" @click="close">Close</button>
+        </div>
+      </div>
       <p v-if="listError" class="alert" role="alert">{{ listError }}</p>
       <p v-if="loadingSnapshots && snapshots.length === 0" class="muted">Loading…</p>
-      <p v-else-if="snapshots.length === 0 && !listError" class="muted">
-        This game has no snapshots.
-      </p>
+      <EmptyState
+        v-else-if="snapshots.length === 0 && !listError"
+        :icon="HardDriveIcon"
+        title="This game has no snapshots."
+      />
       <div v-else-if="snapshots.length > 0" class="table-wrap">
-        <table class="table">
+        <table class="table table--stack">
           <caption class="visually-hidden">
             Snapshots of
             {{ viewing.game.display_name
@@ -315,6 +324,7 @@ onBeforeUnmount(stopTicker)
               <th scope="col">Device</th>
               <th scope="col">Files</th>
               <th scope="col">Size</th>
+              <th scope="col"><span class="visually-hidden">Status</span></th>
               <th scope="col"><span class="visually-hidden">Actions</span></th>
             </tr>
           </thead>
@@ -329,7 +339,7 @@ onBeforeUnmount(stopTicker)
       <button
         v-if="nextBefore !== null"
         type="button"
-        class="btn btn--quiet"
+        class="btn btn--quiet load-more"
         :disabled="loadingSnapshots"
         @click="loadSnapshots(true)"
       >
@@ -340,33 +350,10 @@ onBeforeUnmount(stopTicker)
 </template>
 
 <style scoped>
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 0.375rem 0.75rem;
-  text-align: left;
-}
-
-.table th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
-}
-
-.dialog {
-  border: 2px solid var(--color-border);
-}
-
-.confirm-text {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+.time-left {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  font-variant-numeric: tabular-nums;
 }
 </style>

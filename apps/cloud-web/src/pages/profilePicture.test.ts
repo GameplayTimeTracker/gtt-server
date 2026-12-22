@@ -78,7 +78,7 @@ describe('the picture section of the profile page', () => {
     expect(imgs).toContain(`/api/v1/pictures/${P1}/128`)
     const rows = [...section().querySelectorAll('.rows .row')]
     expect(rows).toHaveLength(2)
-    expect(rows[0]!.textContent).toContain('Current')
+    expect(rows[0]!.textContent).toContain('(current picture)')
     expect(hasButton('Use picture 1', section())).toBe(false)
     expect(hasButton('Use picture 2', section())).toBe(true)
     // The header shows the avatar of the session too.
@@ -269,12 +269,27 @@ describe('the picture section of the profile page', () => {
     })
     await mountApp('/profile')
     await button('Remove picture').trigger('click')
+    // A modal asks first.
+    expect(api.to('DELETE /api/v1/me/pictures/current')).toHaveLength(0)
+    await button('Remove picture', document.querySelector('[role="dialog"]')!).trigger('click')
     await settle()
     expect(api.to('DELETE /api/v1/me/pictures/current')).toHaveLength(1)
     expect(statuses()).toContain('Your picture was removed.')
     expect(hasButton('Remove picture')).toBe(false)
     expect(document.querySelector('.app-header img')).toBeNull()
     expect(document.querySelector('.app-header .avatar')?.textContent).toBe('AD')
+  })
+
+  it('has a chevron on each picture, which shows its buttons on a phone', async () => {
+    mockApi(base())
+    await mountApp('/profile')
+    const toggle = button(/^Picture from /, section().querySelector('.rows .row')!)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    const actions = document.getElementById(toggle.attributes('aria-controls')!)!
+    expect(actions.classList.contains('picture-row__actions--open')).toBe(false)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(actions.classList.contains('picture-row__actions--open')).toBe(true)
   })
 
   it('picks a picture of the history', async () => {

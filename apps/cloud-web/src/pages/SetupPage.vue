@@ -60,7 +60,7 @@ async function onSubmit(): Promise<void> {
   <section class="page page--narrow">
     <PageHeading>Set up the server</PageHeading>
     <p>Create the first admin account. This page works until the first account exists.</p>
-    <form ref="formRef" class="form" novalidate @submit.prevent="onSubmit">
+    <form ref="formRef" class="panel form" novalidate @submit.prevent="onSubmit">
       <TextField
         v-if="askToken"
         v-model="token"

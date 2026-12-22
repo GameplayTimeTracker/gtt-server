@@ -2,6 +2,8 @@
 // The public profile of a user (ADR 0078): the name, the time on the server, now playing, the totals of the week and
 // of all time with their breakdown, and the identified games. An unknown or hidden user is `404`, shown as the
 // not-found page. On the caller's own profile, a notice says when others cannot see it.
+import { EmptyState } from '@gtt/ui/components'
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PublicProfile } from '../api/bindings'
@@ -65,21 +67,22 @@ watch(userId, load)
 <template>
   <NotFoundPage v-if="missing" />
   <section v-else class="page">
-    <PageHeading>{{ name }}</PageHeading>
+    <div class="page-head__title">
+      <UserAvatar v-if="profile" :name="name" :avatar="profile.user.avatar" :size="64" />
+      <div>
+        <PageHeading>{{ name }}</PageHeading>
+        <p v-if="profile" class="who muted">
+          @{{ profile.user.username }} · Member since {{ memberSince }}
+          <span v-if="own" class="tag">You</span>
+        </p>
+      </div>
+    </div>
     <p v-if="error" class="alert" role="alert">
       {{ error }} <button type="button" class="btn btn--quiet" @click="load">Try again</button>
     </p>
     <p v-else-if="profile === null" class="muted">Loading…</p>
 
     <template v-if="profile">
-      <div class="who">
-        <UserAvatar :name="name" :avatar="profile.user.avatar" :size="64" />
-        <span class="muted">
-          @{{ profile.user.username }} · Member since {{ memberSince }}
-          <span v-if="own" class="tag">You</span>
-        </span>
-      </div>
-
       <p v-if="own && !profile.visible_to_others" class="notice">
         Other people cannot see this profile, because your default visibility is private. Change it
         on the <RouterLink to="privacy">privacy page</RouterLink>.
@@ -93,27 +96,35 @@ watch(userId, load)
 
       <section class="panel" aria-labelledby="totals-title">
         <h2 id="totals-title">Time played</h2>
-        <dl class="facts">
-          <dt>Last 7 days</dt>
-          <dd>
-            <SourceTotal
-              :seconds="profile.totals.week.total_seconds"
-              :sources="profile.totals.week.sources"
-            />
-          </dd>
-          <dt>All time</dt>
-          <dd>
-            <SourceTotal
-              :seconds="profile.totals.all_time.total_seconds"
-              :sources="profile.totals.all_time.sources"
-            />
-          </dd>
+        <dl class="totals">
+          <div>
+            <dt>Last 7 days</dt>
+            <dd>
+              <SourceTotal
+                :seconds="profile.totals.week.total_seconds"
+                :sources="profile.totals.week.sources"
+              />
+            </dd>
+          </div>
+          <div>
+            <dt>All time</dt>
+            <dd>
+              <SourceTotal
+                :seconds="profile.totals.all_time.total_seconds"
+                :sources="profile.totals.all_time.sources"
+              />
+            </dd>
+          </div>
         </dl>
       </section>
 
       <section class="panel" aria-labelledby="games-title">
         <h2 id="games-title">Games</h2>
-        <p v-if="profile.games.length === 0" class="muted">No games with public time yet.</p>
+        <EmptyState
+          v-if="profile.games.length === 0"
+          :icon="GamepadIcon"
+          title="No games with public time yet."
+        />
         <div v-else class="table-wrap">
           <table class="table">
             <caption class="visually-hidden">
@@ -131,7 +142,9 @@ watch(userId, load)
               <tr v-for="game in profile.games" :key="game.game.game_id">
                 <td>
                   <span class="game-cell"
-                    ><GameIcon :sgdb-id="game.game.sgdb_id" :size="24" />{{ game.game.name }}</span
+                    ><GameIcon :name="game.game.name" :sgdb-id="game.game.sgdb_id" :size="28" />{{
+                      game.game.name
+                    }}</span
                   >
                 </td>
                 <td>
@@ -154,49 +167,15 @@ watch(userId, load)
 
 <style scoped>
 .game-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
 .who {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0;
-}
-
-.facts dt {
-  color: var(--color-text-muted);
-}
-
-.facts dd {
-  margin: 0;
-}
-
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 0.5rem 0.75rem;
-  text-align: left;
-}
-
-.table th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
+  gap: 0.25rem 0.5rem;
 }
 </style>

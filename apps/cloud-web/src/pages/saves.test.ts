@@ -140,7 +140,7 @@ describe('the saves of a game', () => {
     await mountApp(`/saves/${GAME_A}`)
     const a = document.querySelector<HTMLAnchorElement>('tbody.snapshot a[download]')!
     expect(a.getAttribute('href')).toBe(`/api/v1/snapshots/${SNAP_1}/archive`)
-    expect(a.textContent!.trim()).toBe('Download zip')
+    expect(a.getAttribute('aria-label')).toMatch(/^Download zip of the snapshot of .*Dec 10/)
   })
 
   it('opens the file list of a row', async () => {
@@ -194,9 +194,9 @@ describe('the saves of a game', () => {
     const api = mockApi({ ...gameBase(), [`DELETE /api/v1/snapshots/${SNAP_1}`]: noContent() })
     await mountApp(`/saves/${GAME_A}`)
     await button(/^Delete the snapshot of .*Dec 10/).trigger('click')
-    expect(text()).toContain('It moves to the trash.')
+    expect(text()).toContain('moves to the trash. You can restore it')
     expect(api.to(`DELETE /api/v1/snapshots/${SNAP_1}`)).toHaveLength(0)
-    await button('Yes, move to the trash').trigger('click')
+    await button('Move to the trash').trigger('click')
     await settle()
     const calls = api.to(`DELETE /api/v1/snapshots/${SNAP_1}`)
     expect(calls).toHaveLength(1)
@@ -209,8 +209,8 @@ describe('the saves of a game', () => {
     const api = mockApi(gameBase())
     await mountApp(`/saves/${GAME_A}`)
     await button(/^Delete the snapshot of .*Dec 10/).trigger('click')
-    await button('Keep').trigger('click')
-    expect(hasButton('Yes, move to the trash')).toBe(false)
+    await button('Cancel').trigger('click')
+    expect(hasButton('Move to the trash')).toBe(false)
     expect(api.calls.every((c) => c.method === 'GET')).toBe(true)
   })
 
@@ -266,8 +266,8 @@ describe('the saves of a game', () => {
       await button('Save retention').trigger('click')
       await settle()
       expect(api.to(put)).toHaveLength(1)
-      expect(text()).toContain('This moves 3 snapshots to the trash. Continue?')
-      await button('Yes, save and move to the trash').trigger('click')
+      expect(text()).toContain('This moves 3 snapshots to the trash.')
+      await button('Save and move to the trash').trigger('click')
       await settle()
       expect(api.to(put).map((c) => (c.body as { dry_run: boolean }).dry_run)).toEqual([
         true,
@@ -410,7 +410,7 @@ describe('the trash page', () => {
     await button(/^Delete the snapshot of Hollow Knight .* permanently$/).trigger('click')
     expect(text()).toContain('This cannot be undone.')
     expect(api.to(`POST /api/v1/snapshots/${SNAP_1}:purge`)).toHaveLength(0)
-    await button('Yes, delete permanently').trigger('click')
+    await button('Delete permanently').trigger('click')
     await settle()
     expect(api.to(`POST /api/v1/snapshots/${SNAP_1}:purge`)).toHaveLength(1)
     expect(document.querySelectorAll('tbody tr')).toHaveLength(1)

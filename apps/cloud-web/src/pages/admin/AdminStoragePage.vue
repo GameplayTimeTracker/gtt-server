@@ -40,7 +40,7 @@ onMounted(async () => {
           {{ formatBytes(storage.volume_total_bytes) }}
         </p>
         <progress
-          class="volume-bar"
+          class="usage-bar"
           aria-label="Data volume used"
           :max="storage.volume_total_bytes"
           :value="Math.max(0, storage.volume_total_bytes - storage.volume_free_bytes)"
@@ -54,7 +54,7 @@ onMounted(async () => {
       <section class="panel" aria-labelledby="users-title">
         <h2 id="users-title">Users</h2>
         <div class="table-wrap">
-          <table class="table">
+          <table class="table table--stack">
             <caption class="visually-hidden">
               Storage by user, largest first
             </caption>
@@ -74,16 +74,21 @@ onMounted(async () => {
             <tbody>
               <tr v-for="row in storage.users" :key="row.user_id">
                 <td>
-                  {{ row.username }}
-                  <span v-if="!row.is_active" class="tag">Disabled</span>
+                  <span class="user-cell">
+                    <strong>{{ row.username }}</strong>
+                    <span v-if="!row.is_active" class="tag">Disabled</span>
+                  </span>
                 </td>
-                <td>{{ formatBytes(row.used_bytes) }}</td>
-                <td>{{ formatBytes(row.reserved_bytes) }}</td>
-                <td>{{ row.quota_bytes == null ? 'Unlimited' : formatBytes(row.quota_bytes) }}</td>
-                <td>{{ row.snapshot_count }}</td>
-                <td>{{ row.trashed_snapshot_count }}</td>
-                <td v-if="canReadSaves">
+                <td class="nowrap" data-label="Used">{{ formatBytes(row.used_bytes) }}</td>
+                <td class="nowrap" data-label="Reserved">{{ formatBytes(row.reserved_bytes) }}</td>
+                <td class="nowrap" data-label="Quota">
+                  {{ row.quota_bytes == null ? 'Unlimited' : formatBytes(row.quota_bytes) }}
+                </td>
+                <td data-label="Snapshots">{{ row.snapshot_count }}</td>
+                <td data-label="In the trash">{{ row.trashed_snapshot_count }}</td>
+                <td v-if="canReadSaves" class="table__actions">
                   <RouterLink
+                    class="btn btn--quiet"
                     to="adminUserSaves"
                     :params="{ id: row.user_id }"
                     :aria-label="`Saves of ${row.username}`"
@@ -101,32 +106,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.volume-bar {
-  width: 100%;
-  max-width: 30rem;
-}
-
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 0.375rem 0.75rem;
-  text-align: left;
-}
-
-.table thead th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
-}
-
-.table tbody tr {
-  border-bottom: 1px solid var(--color-border);
+.user-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
 }
 </style>

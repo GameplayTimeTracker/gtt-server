@@ -22,10 +22,13 @@ const DRAWN: readonly (readonly [foreground: TokenPath, background: TokenPath, d
   ['colors.text', 'colors.surface', 'header, panels'],
   ['colors.textMuted', 'colors.background', 'hints and tags in rows and messages'],
   ['colors.textMuted', 'colors.surface', 'hints in panels and the header'],
-  ['colors.button', 'colors.background', 'links on the page'],
-  ['colors.button', 'colors.surface', 'links in panels and the header'],
+  ['colors.link', 'colors.background', 'links on the page'],
+  ['colors.link', 'colors.surface', 'links in panels and the header'],
+  ['colors.text', 'colors.input', 'rows under the pointer, chosen tabs, initials of a game'],
   ['colors.buttonText', 'colors.button', 'buttons'],
   ['colors.buttonText', 'colors.buttonNegative', 'the plain-HTTP banner'],
+  ['colors.buttonText', 'colors.buttonPositive', 'the tick of the current picture'],
+  ['colors.buttonPositive', 'colors.surface', 'the outline of the current picture'],
   ['colors.running', 'colors.surface', 'a game in the stats chart'],
   ['colors.progressStart', 'colors.surface', 'a game in the stats chart'],
   ['colors.progressEnd', 'colors.surface', 'a game in the stats chart'],
@@ -33,12 +36,17 @@ const DRAWN: readonly (readonly [foreground: TokenPath, background: TokenPath, d
   ['colors.focusRing', 'colors.surface', 'the focus ring in panels'],
 ]
 
-/** Colors that carry no information that the text does not carry too: outlines, and the bar of an error message. */
-const DECORATIVE: readonly TokenPath[] = ['colors.border', 'colors.buttonNegative']
+/**
+ * Colors that carry no information that the text does not carry too: outlines, the bar of an error message, and the
+ * shade over the part of a picture that a crop leaves out.
+ */
+const DECORATIVE: readonly TokenPath[] = ['colors.border', 'colors.buttonNegative', 'colors.shadow']
 
-const TOKEN_OF_VAR = new Map<string, TokenPath>(
-  TOKENS.flatMap((t) => (t.cssVar === null ? [] : [[t.cssVar, t.path] as const])),
-)
+const TOKEN_OF_VAR = new Map<string, TokenPath>([
+  ...TOKENS.flatMap((t) => (t.cssVar === null ? [] : [[t.cssVar, t.path] as const])),
+  // The scrim is the shadow color, made translucent (css.ts of `@gtt/ui`).
+  ['--color-scrim', 'colors.shadow'],
+])
 const drawn = new Set<TokenPath>([...DRAWN.flatMap(([fg, bg]) => [fg, bg]), ...DECORATIVE])
 
 function* files(dir: string): Generator<string> {

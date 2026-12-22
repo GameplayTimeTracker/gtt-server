@@ -26,7 +26,7 @@ const base = () => ({
 
 const row = (username: string): HTMLElement =>
   [...document.querySelectorAll<HTMLElement>('.rows .row')].find(
-    (r) => r.querySelector('.user__name')?.textContent?.trim() === username,
+    (r) => r.querySelector('.user__name strong')?.textContent?.trim() === username,
   )!
 
 describe('the admin users page', () => {
@@ -37,7 +37,7 @@ describe('the admin users page', () => {
       'GET /api/v1/admin/users': json([ROOT_ROW, adminUser({ avatar: PIC })]),
     })
     await mountApp('/admin/users')
-    expect(row('bob').querySelector('img')?.getAttribute('src')).toBe(`/api/v1/pictures/${PIC}/64`)
+    expect(row('bob').querySelector('img')?.getAttribute('src')).toBe(`/api/v1/pictures/${PIC}/128`)
     expect(row('root').querySelector('img')).toBeNull()
     expect(row('root').querySelector('.avatar')?.textContent).toBe('RO')
   })
@@ -163,6 +163,8 @@ describe('the admin users page', () => {
       [`POST /api/v1/admin/users/${BOB.id}/password-reset`]: noContent(),
     })
     await mountApp('/admin/users')
+    // jsdom does not focus a button on a click, as a browser does.
+    button('Reset the password of bob').element.focus()
     await button('Reset the password of bob').trigger('click')
     await settle()
     const input = field('Temporary password for bob')
@@ -273,7 +275,7 @@ describe('the admin users page: deletion', () => {
     expect(api.calls.filter((c) => c.method === 'DELETE')).toHaveLength(0)
   })
 
-  it('shows the last-admin error in the row and keeps the dialog', async () => {
+  it('shows the last-admin error in the dialog and keeps it', async () => {
     mockApi({
       ...base(),
       [`DELETE /api/v1/admin/users/${BOB.id}`]: apiError('users.last_admin', 409),
@@ -283,7 +285,8 @@ describe('the admin users page: deletion', () => {
     await fill('Type the username to confirm', 'bob')
     await dialogButton().trigger('click')
     await settle()
-    expect(alerts()[0]).toContain('last active admin')
+    expect(alerts(document.querySelector('[role="dialog"]')!)[0]).toContain('last active admin')
+    expect(alerts()).toHaveLength(1)
     expect(row('bob').textContent).not.toContain('Deletion pending')
   })
 

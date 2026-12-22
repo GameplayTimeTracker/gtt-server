@@ -30,22 +30,26 @@ describe('the profile of a user', () => {
     expect(text()).toContain('@bob')
     expect(text()).toContain('Member since')
     expect(text()).toContain('Not playing right now.')
-    const facts = [...document.querySelectorAll('dl.facts > *')].map((e) => e.textContent?.trim())
+    const facts = [...document.querySelectorAll('dl.totals dt, dl.totals dd')].map((e) =>
+      e.textContent?.trim(),
+    )
     expect(facts[0]).toBe('Last 7 days')
     expect(facts[1]).toContain('1 h 40 m')
     expect(facts[2]).toBe('All time')
     expect(facts[3]).toContain('2 h 0 m')
     // The breakdown is the tooltip and text for screen readers.
-    const weekTotal = document.querySelector('dl.facts .source-total')!
+    const weekTotal = document.querySelector('dl.totals .source-total')!
     expect(weekTotal.getAttribute('title')).toBe(
       'Tracked 1 h 0 m, manual 10 m, imported 30 m, imported offset 0 m',
     )
     expect(weekTotal.querySelector('.visually-hidden')?.textContent).toContain('Tracked 1 h 0 m')
-    const allTime = document.querySelectorAll('dl.facts .source-total')[1]!
+    const allTime = document.querySelectorAll('dl.totals .source-total')[1]!
     expect(allTime.getAttribute('title')).toContain('imported offset 20 m')
     // The games.
     const cells = [...document.querySelectorAll('tbody tr td')].map((c) => c.textContent?.trim())
-    expect(cells[0]).toBe('Hades')
+    expect(document.querySelector('tbody tr td .game-cell')?.lastChild?.textContent?.trim()).toBe(
+      'Hades',
+    )
     expect(cells[1]).toContain('1 h 40 m')
     expect(cells[2]).toContain('2 h 0 m')
     expect(document.querySelector('.notice')).toBeNull()

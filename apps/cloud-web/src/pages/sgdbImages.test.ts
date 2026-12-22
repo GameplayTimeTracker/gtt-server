@@ -32,7 +32,7 @@ const srcs = (root: ParentNode = document) =>
   [...root.querySelectorAll('img')].map((i) => i.getAttribute('src'))
 
 describe('SGDB icons', () => {
-  it('show in the games list with a box of the same size for a game without an ID', async () => {
+  it('show in the games list with the initial, in the same size, for a game without an ID', async () => {
     mockApi({ ...games(), 'GET /api/v1/server-info': json(serverInfo({ sgdb_proxy: true })) })
     await mountApp('/games')
     const rows = [...document.querySelectorAll('.rows .row')]
@@ -40,28 +40,28 @@ describe('SGDB icons', () => {
     expect(icon.getAttribute('src')).toBe('/api/v1/sgdb/games/123/image?kind=icon')
     expect(icon.getAttribute('loading')).toBe('lazy')
     expect(icon.getAttribute('alt')).toBe('')
-    // The second game has no ID: an empty box of the same size, no request.
+    // The second game has no ID: the initial of the same size, no request.
     expect(rows[1]!.querySelector('img')).toBeNull()
-    expect(rows[1]!.querySelector('.game-icon--empty')).not.toBeNull()
-    expect(rows[1]!.querySelector<HTMLElement>('.game-icon--empty')!.style.width).toBe(
+    expect(rows[1]!.querySelector('.game-icon--initial')).not.toBeNull()
+    expect(rows[1]!.querySelector<HTMLElement>('.game-icon--initial')!.style.width).toBe(
       icon.style.width,
     )
   })
 
-  it('leave an empty box when the server has no SGDB proxy', async () => {
+  it('leave the initial when the server has no SGDB proxy', async () => {
     mockApi({ ...games(), 'GET /api/v1/server-info': json(serverInfo({ sgdb_proxy: false })) })
     await mountApp('/games')
     expect(srcs()).toEqual([])
-    expect(document.querySelectorAll('.rows .game-icon--empty')).toHaveLength(2)
+    expect(document.querySelectorAll('.rows .game-icon--initial')).toHaveLength(2)
   })
 
-  it('leave an empty box when the image fails', async () => {
+  it('leave the initial when the image fails', async () => {
     mockApi({ ...games(), 'GET /api/v1/server-info': json(serverInfo({ sgdb_proxy: true })) })
     await mountApp('/games')
     document.querySelector('.rows img')!.dispatchEvent(new Event('error'))
     await settle()
     expect(document.querySelector('.rows img')).toBeNull()
-    expect(document.querySelectorAll('.rows .game-icon--empty')).toHaveLength(2)
+    expect(document.querySelectorAll('.rows .game-icon--initial')).toHaveLength(2)
   })
 
   it('show next to the games of a profile', async () => {
@@ -87,12 +87,12 @@ describe('SGDB icons', () => {
     mockApi({ 'GET /api/v1/server-info': json(serverInfo({ sgdb_proxy: true })) })
     await loadServerInfo()
     expect(
-      mount(GameIcon, { props: { sgdbId: 5, size: 24 } })
+      mount(GameIcon, { props: { name: 'Hades', sgdbId: 5, size: 24 } })
         .get('img')
         .attributes('src'),
     ).toBe('/api/v1/sgdb/games/5/image?kind=icon')
     expect(
-      mount(GameIcon, { props: { sgdbId: null } })
+      mount(GameIcon, { props: { name: 'Hades', sgdbId: null } })
         .find('img')
         .exists(),
     ).toBe(false)
@@ -117,7 +117,7 @@ describe('the SGDB banner of the game page', () => {
     expect(document.querySelector('.game-hero')?.getAttribute('src')).toBe(
       '/api/v1/sgdb/games/123/image?kind=hero',
     )
-    expect(document.querySelector('.game-title img')?.getAttribute('src')).toBe(
+    expect(document.querySelector('.page-head__title img')?.getAttribute('src')).toBe(
       '/api/v1/sgdb/games/123/image?kind=icon',
     )
   })

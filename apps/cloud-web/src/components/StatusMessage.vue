@@ -5,7 +5,7 @@ defineProps<{ message: string | null }>()
 </script>
 
 <template>
-  <div role="status">
+  <div class="status-region" role="status">
     <p v-if="message" class="notice">{{ message }}</p>
   </div>
 </template>

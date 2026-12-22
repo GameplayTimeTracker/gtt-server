@@ -104,7 +104,7 @@ describe('the devices page', () => {
         device({ id: 'old', name: 'Old laptop', revoked_at: '2026-12-05T10:00:00Z' }),
       ]),
     )
-    await button('Yes, revoke').trigger('click')
+    await button('Revoke').trigger('click')
     await settle()
     const calls = api.to(`DELETE /api/v1/devices/${DEVICE_1}`)
     expect(calls).toHaveLength(1)
@@ -119,8 +119,8 @@ describe('the devices page', () => {
     const api = mockApi(base())
     await mountApp('/devices')
     await button('Revoke Desk PC').trigger('click')
-    await button('Keep').trigger('click')
-    expect(hasButton('Yes, revoke')).toBe(false)
+    await button('Cancel').trigger('click')
+    expect(hasButton('Revoke')).toBe(false)
     expect(api.calls.every((c) => c.method === 'GET')).toBe(true)
   })
 

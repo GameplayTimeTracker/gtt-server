@@ -5,6 +5,9 @@
 //
 // The router of `@gtt/ui` knows paths, not query strings, so the page reads `location.search` once and writes the
 // filters with `history.replaceState`, as `useUrlToken` does.
+import { EmptyState } from '@gtt/ui/components'
+import DownloadIcon from '@gtt/ui/icons/download.svg?component'
+import ShieldIcon from '@gtt/ui/icons/shield.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import { AUDIT_ACTIONS, AUDIT_TARGET_TYPES } from '../../api/audit'
 import type { AuditEntry, AuditUser } from '../../api/bindings'
@@ -150,10 +153,18 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <PageHeading>Audit log</PageHeading>
+    <div class="page-head">
+      <PageHeading>Audit log</PageHeading>
+      <div class="page-head__actions">
+        <a class="btn btn--quiet" :href="exportHref" download>
+          <DownloadIcon class="icon" aria-hidden="true" />
+          Export CSV
+        </a>
+      </div>
+    </div>
     <AdminNav />
 
-    <form class="form filters" novalidate @submit.prevent="apply">
+    <form class="panel form" novalidate aria-label="Filters" @submit.prevent="apply">
       <TextField
         v-model="form.user"
         label="User"
@@ -162,106 +173,119 @@ onMounted(load)
         autocapitalize="off"
         spellcheck="false"
       />
-      <FormField v-slot="{ id, describedby }" label="From">
-        <input
-          :id="id"
-          v-model="form.from"
-          class="input"
-          type="date"
-          :aria-describedby="describedby"
-        />
-      </FormField>
-      <FormField v-slot="{ id, describedby }" label="To" hint="This day is included.">
-        <input
-          :id="id"
-          v-model="form.to"
-          class="input"
-          type="date"
-          :aria-describedby="describedby"
-        />
-      </FormField>
-      <FormField v-slot="{ id, describedby }" label="Action">
-        <select :id="id" v-model="form.action" class="select" :aria-describedby="describedby">
-          <option value="">Any</option>
-          <option v-for="name in AUDIT_ACTIONS" :key="name" :value="name">{{ name }}</option>
-        </select>
-      </FormField>
-      <FormField v-slot="{ id, describedby }" label="Target type">
-        <select :id="id" v-model="form.target_type" class="select" :aria-describedby="describedby">
-          <option value="">Any</option>
-          <option v-for="name in AUDIT_TARGET_TYPES" :key="name" :value="name">{{ name }}</option>
-        </select>
-      </FormField>
+      <!-- The two days on one row, and the action and the target type on another (ADR 0093 § 4). -->
+      <div class="pair">
+        <FormField v-slot="{ id, describedby }" label="From">
+          <input
+            :id="id"
+            v-model="form.from"
+            class="input"
+            type="date"
+            :aria-describedby="describedby"
+          />
+        </FormField>
+        <FormField v-slot="{ id, describedby }" label="To" hint="This day is included.">
+          <input
+            :id="id"
+            v-model="form.to"
+            class="input"
+            type="date"
+            :aria-describedby="describedby"
+          />
+        </FormField>
+      </div>
+      <div class="pair">
+        <FormField v-slot="{ id, describedby }" label="Action">
+          <select :id="id" v-model="form.action" class="select" :aria-describedby="describedby">
+            <option value="">Any</option>
+            <option v-for="name in AUDIT_ACTIONS" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </FormField>
+        <FormField v-slot="{ id, describedby }" label="Target type">
+          <select
+            :id="id"
+            v-model="form.target_type"
+            class="select"
+            :aria-describedby="describedby"
+          >
+            <option value="">Any</option>
+            <option v-for="name in AUDIT_TARGET_TYPES" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </FormField>
+      </div>
       <div class="form-actions">
         <button type="submit" class="btn">Apply filters</button>
         <button type="button" class="btn btn--quiet" @click="clear">Clear filters</button>
-        <a class="btn btn--quiet" :href="exportHref" download>Export CSV</a>
       </div>
     </form>
-    <p class="muted">Days are in this browser's time zone. The newest entries come first.</p>
 
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-if="entries === null && !error" class="muted">Loading…</p>
-    <p v-else-if="entries && entries.length === 0" class="muted">No entries match.</p>
-    <ol v-else-if="entries" class="entries" aria-label="Audit entries, newest first">
-      <li v-for="entry in entries" :key="entry.id" class="panel entry">
-        <h2 class="entry__title">
-          <time :datetime="entry.created_at">{{ formatDateTime(entry.created_at) }}</time>
-          <code>{{ entry.action }}</code>
-        </h2>
-        <p>
-          Actor: <strong>{{ actorText(entry) }}</strong> · Target:
-          <strong>{{ targetText(entry) }}</strong> · IP: {{ entry.ip ?? '-' }}
-        </p>
-        <dl v-if="entry.details.length > 0" class="details">
-          <template v-for="detail in entry.details" :key="detail.key">
-            <dt>{{ detail.key }}</dt>
-            <dd>{{ detail.value }}</dd>
-          </template>
-        </dl>
-      </li>
-    </ol>
-    <button
-      v-if="nextBefore !== null"
-      type="button"
-      class="btn btn--quiet"
-      :disabled="loadingMore"
-      @click="loadMore"
-    >
-      Load more
-    </button>
+    <section v-else-if="entries" class="panel" aria-labelledby="entries-title">
+      <h2 id="entries-title">Entries</h2>
+      <p class="field__hint">
+        Days are in this browser's time zone. The newest entries come first.
+      </p>
+      <EmptyState v-if="entries.length === 0" :icon="ShieldIcon" title="No entries match." />
+      <ol v-else class="rows" aria-label="Audit entries, newest first">
+        <li v-for="entry in entries" :key="entry.id" class="row entry">
+          <h3 class="entry__title">
+            <code>{{ entry.action }}</code>
+            <time class="muted" :datetime="entry.created_at">{{
+              formatDateTime(entry.created_at)
+            }}</time>
+          </h3>
+          <p class="entry__who">
+            Actor: <strong>{{ actorText(entry) }}</strong> · Target:
+            <strong>{{ targetText(entry) }}</strong> · IP: {{ entry.ip ?? '—' }}
+          </p>
+          <dl v-if="entry.details.length > 0" class="facts">
+            <template v-for="detail in entry.details" :key="detail.key">
+              <dt>{{ detail.key }}</dt>
+              <dd>{{ detail.value }}</dd>
+            </template>
+          </dl>
+        </li>
+      </ol>
+      <button
+        v-if="nextBefore !== null"
+        type="button"
+        class="btn btn--quiet load-more"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        Load more
+      </button>
+    </section>
   </section>
 </template>
 
 <style scoped>
-.entries {
+.pair {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
-  padding: 0;
-  list-style: none;
+}
+
+.entry {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
 }
 
 .entry__title {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: baseline;
-  font-size: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
 }
 
-.details {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.125rem 1rem;
-  margin: 0;
+.entry__title time {
+  font-weight: 400;
 }
 
-.details dt {
-  color: var(--color-text-muted);
-}
-
-.details dd {
-  margin: 0;
+.entry__who {
   overflow-wrap: anywhere;
 }
 </style>

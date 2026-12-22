@@ -1,6 +1,11 @@
 <script setup lang="ts">
 // The saves of one game (ADR 0065): its snapshots in pages, each with a file list, Download zip and Delete, and the
 // retention policies.
+import { EmptyState } from '@gtt/ui/components'
+import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
+import HardDriveIcon from '@gtt/ui/icons/hard-drive.svg?component'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { onMounted, ref } from 'vue'
 import type { UserGameDetail } from '../api/bindings'
@@ -83,12 +88,23 @@ onMounted(async () => {
 <template>
   <NotFoundPage v-if="missing" />
   <section v-else class="page">
-    <PageHeading>{{ detail?.user_game.display_name ?? 'Saves' }}</PageHeading>
-    <p>
-      <RouterLink to="saves">All saves</RouterLink> ·
-      <RouterLink to="game" :params="{ id: gameId }">Game page</RouterLink> ·
-      <RouterLink to="savesTrash">Trash</RouterLink>
-    </p>
+    <div class="page-head">
+      <PageHeading>{{ detail?.user_game.display_name ?? 'Saves' }}</PageHeading>
+      <div class="page-head__actions">
+        <RouterLink class="btn btn--quiet" to="saves">
+          <ArrowLeftIcon class="icon" aria-hidden="true" />
+          All saves
+        </RouterLink>
+        <RouterLink class="btn btn--quiet" to="game" :params="{ id: gameId }">
+          <GamepadIcon class="icon" aria-hidden="true" />
+          Game page
+        </RouterLink>
+        <RouterLink class="btn btn--quiet" to="savesTrash">
+          <TrashIcon class="icon" aria-hidden="true" />
+          Trash
+        </RouterLink>
+      </div>
+    </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="detail === null" class="muted">Loading…</p>
     <template v-else>
@@ -96,9 +112,13 @@ onMounted(async () => {
         <h2 id="snapshots-title">Snapshots</h2>
         <StatusMessage :message="status" />
         <p v-if="loading" class="muted">Loading…</p>
-        <p v-else-if="snapshots.length === 0" class="muted">This game has no snapshots.</p>
+        <EmptyState
+          v-else-if="snapshots.length === 0"
+          :icon="HardDriveIcon"
+          title="This game has no snapshots."
+        />
         <div v-else class="table-wrap">
-          <table class="table">
+          <table class="table table--stack">
             <caption class="visually-hidden">
               Snapshots, newest first
             </caption>
@@ -109,6 +129,7 @@ onMounted(async () => {
                 <th scope="col">Device</th>
                 <th scope="col">Files</th>
                 <th scope="col">Size</th>
+                <th scope="col"><span class="visually-hidden">Status</span></th>
                 <th scope="col"><span class="visually-hidden">Actions</span></th>
               </tr>
             </thead>
@@ -123,7 +144,7 @@ onMounted(async () => {
         <button
           v-if="nextBefore !== null"
           type="button"
-          class="btn btn--quiet"
+          class="btn btn--quiet load-more"
           :disabled="loadingMore"
           @click="loadMore"
         >
@@ -135,21 +156,3 @@ onMounted(async () => {
     </template>
   </section>
 </template>
-
-<style scoped>
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th {
-  padding: 0.375rem 0.75rem;
-  border-bottom: 1px solid var(--color-text-muted);
-  text-align: left;
-  font-weight: 600;
-}
-</style>

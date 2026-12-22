@@ -18,12 +18,14 @@ async function onChanged(): Promise<void> {
 </script>
 
 <template>
-  <section class="page page--narrow">
+  <section class="page">
     <PageHeading>{{ wasForced ? 'Choose a new password' : 'Change your password' }}</PageHeading>
     <p v-if="wasForced">
       An administrator set a temporary password for your account. Choose a new password that only
       you know before you go on.
     </p>
-    <ChangePasswordForm :forced="wasForced" @changed="onChanged" />
+    <section class="panel" aria-label="New password">
+      <ChangePasswordForm :forced="wasForced" @changed="onChanged" />
+    </section>
   </section>
 </template>

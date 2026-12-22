@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // All sessions, newest first, paged, with a filter by game. Read-only (ADR 0048). The game names come from the games
 // list and the device names from the devices list.
+import { EmptyState } from '@gtt/ui/components'
+import ClockIcon from '@gtt/ui/icons/clock.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import type { UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -32,35 +34,45 @@ onMounted(async () => {
   <section class="page">
     <PageHeading>Sessions</PageHeading>
     <p v-if="gamesError" class="alert" role="alert">{{ gamesError }}</p>
-    <FormField v-slot="{ id }" label="Game">
-      <select :id="id" v-model="filter" class="select">
-        <option value="">All games</option>
-        <option v-for="game in games" :key="game.id" :value="game.id">
-          {{ game.display_name }}
-        </option>
-      </select>
-    </FormField>
-    <p v-if="feed.error.value" class="alert" role="alert">{{ feed.error.value }}</p>
-    <p v-if="feed.loading.value && !feed.error.value" class="muted">Loading…</p>
-    <p v-else-if="feed.sessions.value.length === 0 && !feed.error.value" class="muted">
-      No sessions yet. They appear here after a desktop app syncs with this server.
-    </p>
-    <SessionTable
-      v-else-if="feed.sessions.value.length > 0"
-      :sessions="feed.sessions.value"
-      :game-names="gameNames"
-      :device-names="feed.deviceNames.value"
-    />
-    <div>
+    <section class="panel" aria-label="Sessions">
+      <FormField v-slot="{ id }" class="session-filter" label="Game">
+        <select :id="id" v-model="filter" class="select">
+          <option value="">All games</option>
+          <option v-for="game in games" :key="game.id" :value="game.id">
+            {{ game.display_name }}
+          </option>
+        </select>
+      </FormField>
+      <p v-if="feed.error.value" class="alert" role="alert">{{ feed.error.value }}</p>
+      <p v-if="feed.loading.value && !feed.error.value" class="muted">Loading…</p>
+      <EmptyState
+        v-else-if="feed.sessions.value.length === 0 && !feed.error.value"
+        :icon="ClockIcon"
+        title="No sessions yet."
+      >
+        They appear here after a desktop app syncs with this server.
+      </EmptyState>
+      <SessionTable
+        v-else-if="feed.sessions.value.length > 0"
+        :sessions="feed.sessions.value"
+        :game-names="gameNames"
+        :device-names="feed.deviceNames.value"
+      />
       <button
         v-if="feed.hasMore.value"
         type="button"
-        class="btn btn--quiet"
+        class="btn btn--quiet load-more"
         :disabled="feed.loadingMore.value"
         @click="feed.loadMore"
       >
         Load more
       </button>
-    </div>
+    </section>
   </section>
 </template>
+
+<style scoped>
+.session-filter {
+  max-width: 22rem;
+}
+</style>

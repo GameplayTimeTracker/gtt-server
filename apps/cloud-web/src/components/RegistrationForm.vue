@@ -55,7 +55,7 @@ async function onSubmit(): Promise<void> {
 </script>
 
 <template>
-  <form ref="formRef" class="form" novalidate @submit.prevent="onSubmit">
+  <form ref="formRef" class="panel form" novalidate @submit.prevent="onSubmit">
     <TextField
       v-if="askToken"
       v-model="tokenText"

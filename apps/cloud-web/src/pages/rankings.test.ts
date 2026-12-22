@@ -82,7 +82,7 @@ describe('the rankings page', () => {
     })
     await mountApp('/rankings')
     expect(document.querySelector('tbody img.avatar')?.getAttribute('src')).toBe(
-      `/api/v1/pictures/${PIC}/128`,
+      `/api/v1/pictures/${PIC}/64`,
     )
   })
 
@@ -186,7 +186,11 @@ describe('the game page with shared stats', () => {
   it('shows the players and the time, and the ranking of the game, for a verified game', async () => {
     const api = mockApi(game())
     await mountApp(`/games/${GAME_A}`)
-    expect(text()).toContain('3 players, 2 h 0 m in the last 7 days · 5 players, 10 h 0 m all time')
+    const sums = [...document.querySelectorAll('dl.totals > div')].map((e) =>
+      [...e.children].map((c) => c.textContent),
+    )
+    expect(sums).toContainEqual(['Last 7 days, 3 players', '2 h 0 m'])
+    expect(sums).toContainEqual(['All time, 5 players', '10 h 0 m'])
     const params = queryOf(api.to('GET /api/v1/rankings')[0]!)
     expect(params.get('game_id')).toBe(CATALOG)
     expect(document.querySelectorAll('tbody tr').length).toBeGreaterThan(0)

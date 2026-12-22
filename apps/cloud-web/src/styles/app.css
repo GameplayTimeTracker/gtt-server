@@ -1,19 +1,415 @@
 /*
- * The page layout of the web UI. The classes that both UIs share (buttons, form fields, messages, panels, rows) are
- * in `@gtt/ui/styles/components.css`. Colors, radii, shadows and durations come from the theme tokens only
- * (frontend.md § Theming). Component styles stay in their .vue file.
+ * The page layout of the web UI (ADR 0093 § 4). The classes that both UIs share (buttons, form fields, messages,
+ * panels, rows) are in `@gtt/ui/styles/components.css`. Colors, radii, shadows and durations come from the theme
+ * tokens only (frontend.md § Theming). Component styles stay in their .vue file.
+ *
+ * Widths: a phone is below 48rem. The header has its own second step (AppHeader.vue).
  */
 
+:root {
+  --header-height: 4rem;
+}
+
+/* The header covers the top of the page, so what gets the focus or a link's target stops below it. */
+html {
+  scroll-padding-top: calc(var(--header-height) + 1rem);
+}
+
+/* One content width for every page of a signed-in user (audit W2). */
 .page {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  max-width: 56rem;
+  box-sizing: border-box;
+  max-width: 60rem;
   margin: 0 auto;
   padding: 1.5rem 1rem 3rem;
 }
 
-/* The forms of the account pages. */
+/* The forms that a visitor sees before the sign-in. */
 .page--narrow {
-  max-width: 30rem;
+  max-width: 32rem;
+}
+
+/*
+ * An item of the navigation, in the header, the side menu and the admin tabs: a button with an icon, no underline. The
+ * current one has the fill of a chosen segment, so it is not wider than the others (audit X1).
+ */
+.nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  box-sizing: border-box;
+  min-height: 2.25rem;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  --icon-size: 1.125rem;
+}
+
+.nav-item:hover {
+  border-color: var(--color-text-muted);
+}
+
+.nav-item[aria-current] {
+  background: var(--color-button);
+  color: var(--color-button-text);
+}
+
+/* The heading with the page's own buttons, always at its right (audit W5). */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  min-height: 2.5rem;
+}
+
+.page-head__title {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.page-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* The title of a panel with the control that changes what the panel shows. */
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.load-more {
+  align-self: center;
+}
+
+/*
+ * An empty status region stays in the page for screen readers, but takes no place: without this it doubles the gap
+ * around it (audit W4).
+ */
+.status-region:empty {
+  position: absolute;
+}
+
+/* The label of a person or a game that opens its page: text, not an underlined link in the middle of a list. */
+.name-link {
+  min-width: 0;
+  color: var(--color-text);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.name-link:hover {
+  text-decoration: underline;
+}
+
+/* A row that opens its page wherever it is clicked: the link covers the row. */
+.row--link {
+  position: relative;
+}
+
+.row--link:hover {
+  border-color: var(--color-text-muted);
+}
+
+.row--link .name-link::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+
+.field__error {
+  padding-left: 0.5rem;
+  border-left: 4px solid var(--color-button-negative);
+  overflow-wrap: anywhere;
+}
+
+/* The text that a person types to confirm: its spaces count. */
+.confirm-text {
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+/* Names and values, such as Email and Username. */
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--color-text-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Totals, the same on every page: a small label over a large value (audit W9). */
+.totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2.5rem;
+  margin: 0;
+}
+
+.totals dt {
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.totals dd {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+/* A used part of a whole, such as the storage against the quota. */
+.usage-bar {
+  box-sizing: border-box;
+  width: 100%;
+  height: 0.75rem;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--color-input);
+  appearance: none;
+}
+
+.usage-bar::-webkit-progress-bar {
+  background: var(--color-input);
+}
+
+.usage-bar::-webkit-progress-value {
+  background: var(--color-button);
+}
+
+.usage-bar::-moz-progress-bar {
+  background: var(--color-button);
+}
+
+/* Radio choices with a text under each label. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choice {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 0 0.75rem;
+  align-items: start;
+  cursor: pointer;
+}
+
+.choice > input {
+  margin: 0.375rem 0 0;
+}
+
+.choice > .icon {
+  margin-top: 0.125rem;
+}
+
+.choice__label {
+  display: block;
+  font-weight: 600;
+}
+
+.choice__text {
+  display: block;
+  color: var(--color-text-muted);
+}
+
+/* The tooltips of buttons at the right edge open to the left, so they stay inside the window. */
+.tooltip-end .tooltip {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+/* A finger does not hover: a tip would stay open after the tap. A tip that a tap opens (InfoTip) still shows. */
+@media (hover: none) {
+  .tooltip:not([data-open='true']) {
+    display: none;
+  }
+}
+
+/* Tables. They sit in a panel (audit W6). */
+.table-wrap {
+  overflow-x: auto;
+}
+
+/* A table that becomes a list needs no scroll box, which would cut off the tooltips of its buttons. */
+.table-wrap:has(> .table--stack) {
+  overflow-x: visible;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  box-sizing: border-box;
+  height: 3rem;
+  padding: 0.25rem 0.75rem;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table th {
+  height: 2.5rem;
+  border-bottom: 1px solid var(--color-text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.table tbody:not(.snapshot) tr:not(:last-child) td,
+.snapshot:not(:last-child) {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.table .nowrap {
+  white-space: nowrap;
+}
+
+/* The action cell of a row: its buttons stay on one line, at the right (audit W11). */
+.table .table__actions {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.table__buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* A plain value that opens what is under it, with a chevron: no button edge (ADR 0093). */
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.disclosure:hover {
+  text-decoration: underline;
+}
+
+.disclosure .icon {
+  transition: transform calc(120ms * var(--motion-scale));
+}
+
+.disclosure[aria-expanded='true'] .icon {
+  transform: rotate(180deg);
+}
+
+/*
+ * At a phone's width a table with many columns becomes a list: a row is a block, and each cell is a line with the
+ * name of its column (`data-label`). Only the drawing changes: the markup stays a table.
+ */
+@media (max-width: 47.99rem) {
+  .page {
+    gap: 1rem;
+    padding-top: 1rem;
+  }
+
+  .panel {
+    padding: 1rem;
+  }
+
+  .table--stack,
+  .table--stack tbody,
+  .table--stack tr,
+  .table--stack td {
+    display: block;
+  }
+
+  .table--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .table--stack tr {
+    padding: 0.5rem 0;
+  }
+
+  .table--stack tbody:not(.snapshot) tr:not(:last-child) {
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  /* The line is the row's, not each cell's. */
+  .table--stack tbody:not(.snapshot) tr:not(:last-child) td {
+    border-bottom: 0;
+  }
+
+  .table.table--stack td {
+    width: auto;
+    height: auto;
+    padding: 0.125rem 0;
+    border: 0;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .table--stack td[data-label] {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.75rem;
+  }
+
+  .table--stack td[data-label]::before {
+    color: var(--color-text-muted);
+    content: attr(data-label);
+  }
+
+  .table--stack td:empty {
+    display: none;
+  }
+
+  /* The icons, not their boxes, line up with the text above them. */
+  .table--stack .table__buttons {
+    margin-left: -0.625rem;
+  }
+
+  /* A table with a few short columns stays a table, with less space between them. */
+  .table:not(.table--stack) th,
+  .table:not(.table--stack) td {
+    padding-inline: 0.375rem;
+  }
 }

@@ -1,13 +1,18 @@
 <script setup lang="ts">
 // One snapshot of a game: its facts, a file list that opens on demand, Download zip and Delete with a confirmation
-// step in the row. Delete moves the snapshot to the trash (ADR 0062). The zip is a plain link, so the browser saves
+// in a modal. Delete moves the snapshot to the trash (ADR 0062). The zip is a plain link, so the browser saves
 // the stream itself (ADR 0065).
-import { ref } from 'vue'
+import { ConfirmDialog, IconButton } from '@gtt/ui/components'
+import ChevronIcon from '@gtt/ui/icons/chevron-down.svg?component'
+import DownloadIcon from '@gtt/ui/icons/download.svg?component'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
+import { computed, ref } from 'vue'
 import { isApiError } from '../api/client'
 import { archiveUrl, deleteSnapshot, getSnapshot } from '../api/endpoints'
 import type { Snapshot, SnapshotManifestFile } from '../api/bindings'
 import { formatBytes, formatDateTime, triggerLabel } from '../format'
 import { describeError } from '../messages'
+import SnapshotFiles from './SnapshotFiles.vue'
 
 const props = defineProps<{ snapshot: Snapshot }>()
 const emit = defineEmits<{
@@ -15,6 +20,7 @@ const emit = defineEmits<{
   deleted: [snapshot: Snapshot]
 }>()
 
+const when = computed(() => formatDateTime(props.snapshot.created_at))
 const open = ref(false)
 const files = ref<SnapshotManifestFile[] | null>(null)
 const confirming = ref(false)
@@ -44,7 +50,6 @@ async function remove(): Promise<void> {
   } catch (thrown) {
     if (!isApiError(thrown)) throw thrown
     error.value = describeError(thrown)
-    confirming.value = false
   } finally {
     busy.value = false
   }
@@ -57,122 +62,59 @@ async function remove(): Promise<void> {
       <td>
         <button
           type="button"
-          class="btn btn--quiet"
+          class="disclosure"
           :aria-expanded="open"
-          :aria-label="`${open ? 'Hide' : 'Show'} the files of the snapshot of ${formatDateTime(snapshot.created_at)}`"
+          :aria-label="`${open ? 'Hide' : 'Show'} the files of the snapshot of ${when}`"
           @click="toggle"
         >
-          {{ formatDateTime(snapshot.created_at) }}
-        </button>
-        <span v-if="snapshot.kept" class="tag">Kept</span>
-      </td>
-      <td>{{ triggerLabel(snapshot.trigger) }}</td>
-      <td>{{ snapshot.device_name ?? 'Deleted device' }}</td>
-      <td>{{ snapshot.file_count }}</td>
-      <td>{{ formatBytes(snapshot.total_size) }}</td>
-      <td class="snapshot__actions">
-        <a
-          class="btn btn--quiet"
-          :href="archiveUrl(snapshot.id)"
-          download
-          :aria-label="`Download zip of the snapshot of ${formatDateTime(snapshot.created_at)}`"
-        >
-          Download zip
-        </a>
-        <button
-          v-if="!confirming"
-          type="button"
-          class="btn btn--negative"
-          :aria-label="`Delete the snapshot of ${formatDateTime(snapshot.created_at)}`"
-          @click="confirming = true"
-        >
-          Delete
+          {{ when }}
+          <ChevronIcon class="icon" aria-hidden="true" />
         </button>
       </td>
-    </tr>
-    <tr v-if="confirming">
-      <td colspan="6">
-        <div
-          class="snapshot__confirm"
-          role="group"
-          :aria-label="`Delete the snapshot of ${formatDateTime(snapshot.created_at)}?`"
+      <td data-label="Trigger">{{ triggerLabel(snapshot.trigger) }}</td>
+      <td data-label="Device">{{ snapshot.device_name ?? 'Deleted device' }}</td>
+      <td data-label="Files">{{ snapshot.file_count }}</td>
+      <td class="nowrap" data-label="Size">{{ formatBytes(snapshot.total_size) }}</td>
+      <td class="nowrap"><span v-if="snapshot.kept" class="tag">Kept</span></td>
+      <td class="table__actions tooltip-end">
+        <span class="table__buttons">
+          <IconButton
+            :label="`Download zip of the snapshot of ${when}`"
+            :icon="DownloadIcon"
+            :href="archiveUrl(snapshot.id)"
+            download=""
+          />
+          <IconButton
+            :label="`Delete the snapshot of ${when}`"
+            :icon="TrashIcon"
+            @click="confirming = true"
+          />
+        </span>
+        <ConfirmDialog
+          v-if="confirming"
+          title="Delete this snapshot?"
+          confirm-label="Move to the trash"
+          :icon="TrashIcon"
+          negative
+          :busy="busy"
+          :error="error"
+          @confirm="remove"
+          @cancel="confirming = false"
         >
           <p>
-            Delete the snapshot of {{ formatDateTime(snapshot.created_at) }}? It moves to the trash.
-            You can restore it from there until the server purges it.
+            The snapshot of {{ when }} moves to the trash. You can restore it from there until the
+            server purges it.
           </p>
-          <button type="button" class="btn btn--negative" :disabled="busy" @click="remove">
-            Yes, move to the trash
-          </button>
-          <button type="button" class="btn btn--quiet" :disabled="busy" @click="confirming = false">
-            Keep
-          </button>
-        </div>
+        </ConfirmDialog>
       </td>
     </tr>
     <tr v-if="open && files !== null">
-      <td colspan="6">
-        <p v-if="files.length === 0" class="muted">This snapshot has no files.</p>
-        <ul v-else class="snapshot__files">
-          <li v-for="file in files" :key="file.path">
-            <span class="snapshot__path">{{ file.path }}</span>
-            <span class="muted">{{ formatBytes(file.size) }}</span>
-          </li>
-        </ul>
-      </td>
+      <td colspan="7"><SnapshotFiles :files="files" /></td>
     </tr>
-    <tr v-if="error">
-      <td colspan="6">
+    <tr v-if="error && !confirming">
+      <td colspan="7">
         <p class="alert" role="alert">{{ error }}</p>
       </td>
     </tr>
   </tbody>
 </template>
-
-<style scoped>
-.snapshot {
-  border-bottom: 1px solid var(--color-border);
-}
-
-.snapshot td {
-  padding: 0.375rem 0.75rem;
-  vertical-align: middle;
-}
-
-.snapshot__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.snapshot__confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.snapshot__confirm p {
-  flex-basis: 100%;
-  margin: 0;
-}
-
-.snapshot__files {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.snapshot__files li {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.snapshot__path {
-  overflow-wrap: anywhere;
-}
-</style>

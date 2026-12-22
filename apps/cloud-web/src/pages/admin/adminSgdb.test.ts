@@ -63,11 +63,11 @@ describe('the admin SGDB page', () => {
       'Requests to SGDB': '20',
       'Failed requests': '2',
       'Refused as busy': '1',
-      'Last failure': 'never',
+      'Last failure': 'Never',
       'Verified games': '7',
       'Unverified games': '5',
     })
-    expect(facts()['Oldest use']).not.toBe('never')
+    expect(facts()['Oldest use']).not.toBe('Never')
     expect(text()).toContain('of the replica that answered, since its start')
     expect(
       link('SGDB', document.querySelector('nav[aria-label="Admin"]')!).attributes('href'),
@@ -86,7 +86,7 @@ describe('the admin SGDB page', () => {
     )
     await mountApp('/admin/sgdb')
     expect(facts()['API key']).toBe('Not set')
-    expect(facts()['Oldest use']).toBe('never')
+    expect(facts()['Oldest use']).toBe('Never')
     expect(text()).toContain('Without an API key')
   })
 

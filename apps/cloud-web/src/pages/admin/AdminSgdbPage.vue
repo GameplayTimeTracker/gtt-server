@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Admin: the status of the SGDB proxy (ADR 0084, ADR 0087). The numbers of the answer cache and the image cache are
 // the server's; the counters are those of the replica that answered, since its start. Refresh reads them again.
+import RefreshIcon from '@gtt/ui/icons/refresh.svg?component'
 import { onMounted, ref } from 'vue'
 import type { SgdbStatus } from '../../api/bindings'
 import { isApiError } from '../../api/client'
@@ -28,18 +29,26 @@ async function load(): Promise<void> {
   }
 }
 
-const when = (value: string | null): string => (value ? formatDateTime(value) : 'never')
+const when = (value: string | null): string => (value ? formatDateTime(value) : 'Never')
 
 onMounted(load)
 </script>
 
 <template>
   <section class="page">
-    <PageHeading>SGDB</PageHeading>
+    <div class="page-head">
+      <PageHeading>SGDB</PageHeading>
+      <div class="page-head__actions">
+        <button type="button" class="btn btn--quiet" :disabled="busy" @click="load">
+          <RefreshIcon class="icon" aria-hidden="true" />
+          Refresh
+        </button>
+      </div>
+    </div>
     <AdminNav />
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="status === null" class="muted">Loading…</p>
-    <template v-if="status">
+    <div v-if="status" class="cards">
       <section class="panel" aria-labelledby="sgdb-key-title">
         <h2 id="sgdb-key-title">Proxy</h2>
         <dl class="facts">
@@ -106,26 +115,15 @@ onMounted(load)
           <dd>{{ status.unverified_games }}</dd>
         </dl>
       </section>
-    </template>
-    <div class="form-actions">
-      <button type="button" class="btn" :disabled="busy" @click="load">Refresh</button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.facts {
+/* Small panels side by side, so the page is not one long column of short lists. */
+.cards {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0;
-}
-
-.facts dt {
-  color: var(--color-text-muted);
-}
-
-.facts dd {
-  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: 1.5rem;
 }
 </style>

@@ -96,7 +96,7 @@ describe('the quota editor in the admin user list', () => {
   it('shows usage and the quota in GiB, with Unlimited unticked', async () => {
     mockApi(base())
     await mountApp('/admin/users')
-    expect(text()).toContain('Storage: 2 GiB used')
+    expect(text()).toContain('2 GiB used')
     expect((field('Quota of bob (GiB)').element as HTMLInputElement).value).toBe('5')
     expect((field('Unlimited for bob').element as HTMLInputElement).checked).toBe(false)
   })
@@ -104,7 +104,7 @@ describe('the quota editor in the admin user list', () => {
   it('has no editor without storage.view', async () => {
     mockApi({ ...base(), 'GET /api/v1/me': json(admin()) })
     await mountApp('/admin/users')
-    expect(text()).not.toContain('Storage:')
+    expect(text()).not.toContain('Storage quota')
   })
 
   it('saves a new value in bytes, and then Unlimited as null', async () => {
@@ -159,7 +159,7 @@ describe('the quota editor in the admin user list', () => {
     await button('Save quota').trigger('click')
     await settle()
     expect(api.to(put)).toHaveLength(0)
-    expect(alerts()).toEqual(['Enter the quota in GiB, like 5 or 2.5, or tick Unlimited.'])
+    expect(alerts()).toEqual(['Enter the quota in GiB, like 5 or 2.5, or turn on Unlimited.'])
   })
 
   it('shows a server error by its code', async () => {

@@ -64,11 +64,26 @@ export interface DayBar {
 
 const round = (v: number): number => Math.round(v * 100) / 100
 
-export function layoutStack(days: readonly DailyStatsDay[], top: readonly string[]) {
+/** The room that a date under the chart needs. */
+const LABEL_WIDTH = 78
+/** The steps between the dates: each day, then whole weeks, so the labels fall on the same weekday. */
+const LABEL_STEPS = [1, 2, 7, 14, 28, 42]
+/** A single week has no two equal weekdays. */
+const LABEL_STEPS_WEEK = [1, 2, 3]
+
+/**
+ * `width` is the width of the chart on the page, in CSS pixels. The SVG is drawn in that width, not scaled to it, so
+ * the text keeps its size on a phone (audit W1).
+ */
+export function layoutStack(
+  days: readonly DailyStatsDay[],
+  top: readonly string[],
+  width = CHART_WIDTH,
+) {
   const plot = {
     left: MARGIN.left,
     top: MARGIN.top,
-    right: CHART_WIDTH - MARGIN.right,
+    right: width - MARGIN.right,
     bottom: CHART_HEIGHT - MARGIN.bottom,
   }
   const plotHeight = plot.bottom - plot.top
@@ -111,11 +126,14 @@ export function layoutStack(days: readonly DailyStatsDay[], top: readonly string
     ...t,
     y: round(plot.bottom - (t.value / axis.max) * plotHeight),
   }))
-  // Every day up to 14 days, then every 7th, then every 14th: the labels never touch.
-  const every = days.length <= 14 ? 1 : days.length <= 31 ? 7 : 14
+  // The smallest step at which the labels do not touch.
+  const steps = days.length <= 7 ? LABEL_STEPS_WEEK : LABEL_STEPS
+  const every = steps.find((step) => step * slotWidth >= LABEL_WIDTH) ?? steps.at(-1)!
   const xLabels = bars
     .map((bar, i) => ({ date: bar.date, x: round(bar.slotX + slotWidth / 2), i }))
     .filter((l) => l.i % every === 0)
+    // The text stays inside the chart: a date at the edge moves in, and its mark stays under the bar.
+    .map((l) => ({ ...l, textX: Math.min(l.x, width - LABEL_WIDTH / 2) }))
 
   return { plot, axis, bars, yLabels, xLabels, plotHeight, tick: 4 }
 }

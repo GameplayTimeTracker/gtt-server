@@ -1,5 +1,9 @@
 <script setup lang="ts">
 // One game: its totals with the breakdown by source, and its sessions, paged. Read-only (ADR 0048).
+import { EmptyState } from '@gtt/ui/components'
+import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
+import ClockIcon from '@gtt/ui/icons/clock.svg?component'
+import HardDriveIcon from '@gtt/ui/icons/hard-drive.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed, onMounted, ref } from 'vue'
 import type { UserGameDetail } from '../api/bindings'
@@ -48,29 +52,48 @@ onMounted(async () => {
   <NotFoundPage v-if="missing" />
   <section v-else class="page">
     <GameHero v-if="detail" :sgdb-id="detail.user_game.sgdb_id" />
-    <div class="game-title">
-      <GameIcon v-if="detail" :sgdb-id="detail.user_game.sgdb_id" :size="48" />
-      <PageHeading>{{ detail?.user_game.display_name ?? 'Game' }}</PageHeading>
+    <div class="page-head">
+      <div class="page-head__title">
+        <GameIcon
+          v-if="detail"
+          :name="detail.user_game.display_name"
+          :sgdb-id="detail.user_game.sgdb_id"
+          :size="48"
+        />
+        <PageHeading>{{ detail?.user_game.display_name ?? 'Game' }}</PageHeading>
+      </div>
+      <div class="page-head__actions">
+        <RouterLink class="btn btn--quiet" to="games">
+          <ArrowLeftIcon class="icon" aria-hidden="true" />
+          All games
+        </RouterLink>
+        <RouterLink v-if="detail" class="btn btn--quiet" to="save" :params="{ userGameId: gameId }">
+          <HardDriveIcon class="icon" aria-hidden="true" />
+          Saves of this game
+        </RouterLink>
+      </div>
     </div>
-    <p>
-      <RouterLink to="games">All games</RouterLink>
-      <template v-if="detail">
-        ·
-        <RouterLink to="save" :params="{ userGameId: gameId }">Saves of this game</RouterLink>
-      </template>
-    </p>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="detail === null" class="muted">Loading…</p>
     <template v-else>
       <section class="panel" aria-labelledby="totals-title">
         <h2 id="totals-title">Time played</h2>
-        <p class="total">{{ formatDuration(detail.totals.total_seconds) }}</p>
-        <p class="muted">
-          {{ detail.user_game.game_id ? 'Identified' : 'Not identified' }} ·
-          {{ detail.totals.session_count }} sessions
-          <template v-if="detail.totals.last_played">
-            · Last played {{ formatDateTime(detail.totals.last_played) }}
-          </template>
+        <dl class="totals">
+          <div>
+            <dt>All time</dt>
+            <dd>{{ formatDuration(detail.totals.total_seconds) }}</dd>
+          </div>
+          <div>
+            <dt>Sessions</dt>
+            <dd>{{ detail.totals.session_count }}</dd>
+          </div>
+          <div v-if="detail.totals.last_played">
+            <dt>Last played</dt>
+            <dd>{{ formatDateTime(detail.totals.last_played) }}</dd>
+          </div>
+        </dl>
+        <p>
+          <span class="tag">{{ detail.user_game.game_id ? 'Identified' : 'Not identified' }}</span>
         </p>
         <dl class="facts">
           <dt>Tracked</dt>
@@ -94,9 +117,11 @@ onMounted(async () => {
       <h2 id="sessions-title">Sessions</h2>
       <p v-if="feed.error.value" class="alert" role="alert">{{ feed.error.value }}</p>
       <p v-if="feed.loading.value && !feed.error.value" class="muted">Loading…</p>
-      <p v-else-if="feed.sessions.value.length === 0 && !feed.error.value" class="muted">
-        This game has no sessions.
-      </p>
+      <EmptyState
+        v-else-if="feed.sessions.value.length === 0 && !feed.error.value"
+        :icon="ClockIcon"
+        title="This game has no sessions."
+      />
       <SessionTable
         v-else-if="feed.sessions.value.length > 0"
         :sessions="feed.sessions.value"
@@ -105,7 +130,7 @@ onMounted(async () => {
       <button
         v-if="feed.hasMore.value"
         type="button"
-        class="btn btn--quiet"
+        class="btn btn--quiet load-more"
         :disabled="feed.loadingMore.value"
         @click="feed.loadMore"
       >
@@ -114,28 +139,3 @@ onMounted(async () => {
     </section>
   </section>
 </template>
-
-<style scoped>
-.game-title {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.total {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0.75rem 0 0;
-}
-
-.facts dd {
-  margin: 0;
-}
-</style>

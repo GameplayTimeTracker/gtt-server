@@ -1,7 +1,10 @@
 <script setup lang="ts">
-// One paired desktop: its facts, an inline rename, the two permission toggles and Revoke with a confirmation step in
-// the row. A revoked device shows as revoked and has no controls. Every write goes through the client, which sends the
+// One paired desktop: its facts, an inline rename, the two permission toggles and Revoke, which asks in a
+// modal. A revoked device shows as revoked and has no controls. Every write goes through the client, which sends the
 // CSRF header (ADR 0038).
+import { ConfirmDialog, IconButton } from '@gtt/ui/components'
+import MonitorIcon from '@gtt/ui/icons/monitor.svg?component'
+import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import { computed, nextTick, ref, useId } from 'vue'
 import type { Device } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -29,7 +32,6 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 const status = ref<string | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
-const renameButton = ref<HTMLButtonElement | null>(null)
 
 async function run(action: () => Promise<void>): Promise<boolean> {
   if (busy.value) return false
@@ -71,7 +73,7 @@ async function saveName(): Promise<void> {
     renaming.value = false
     status.value = 'The device was renamed.'
     await nextTick()
-    renameButton.value?.focus()
+    document.getElementById(`${id}-rename`)?.focus()
   }
 }
 
@@ -119,20 +121,17 @@ async function revoke(): Promise<void> {
         <h2 class="device__name">{{ device.name }}</h2>
         <span v-if="revoked" class="tag">Revoked</span>
         <span v-else class="tag">Active</span>
-        <button
+        <IconButton
           v-if="!revoked"
-          ref="renameButton"
-          type="button"
-          class="btn btn--quiet"
-          :aria-label="`Rename ${device.name}`"
+          :id="`${id}-rename`"
+          :label="`Rename ${device.name}`"
+          :icon="PencilIcon"
           @click="startRename"
-        >
-          Rename
-        </button>
+        />
       </template>
     </div>
 
-    <dl class="device__facts muted">
+    <dl class="facts">
       <dt>Platform</dt>
       <dd>{{ device.platform ?? 'Unknown' }}</dd>
       <dt>Client version</dt>
@@ -149,52 +148,57 @@ async function revoke(): Promise<void> {
 
     <template v-if="!revoked">
       <div class="device__toggles">
-        <label>
+        <label class="switch-row">
           <input
             type="checkbox"
+            role="switch"
+            class="switch"
             :checked="device.can_upload"
             :disabled="busy"
             @change="toggle('can_upload', ($event.target as HTMLInputElement).checked)"
           />
-          Can upload saves
+          <span>Can upload saves</span>
         </label>
-        <label>
+        <label class="switch-row">
           <input
             type="checkbox"
+            role="switch"
+            class="switch"
             :checked="device.can_download"
             :disabled="busy"
             @change="toggle('can_download', ($event.target as HTMLInputElement).checked)"
           />
-          Can download saves
+          <span>Can download saves</span>
         </label>
       </div>
-      <p class="muted">These permissions are enforced from the save-sync release on.</p>
+      <p class="field__hint">These permissions are enforced from the save-sync release on.</p>
 
-      <div v-if="!confirming">
+      <div class="form-actions">
         <button
           type="button"
-          class="btn btn--negative"
+          class="btn btn--quiet"
           :aria-label="`Revoke ${device.name}`"
           @click="confirming = true"
         >
           Revoke
         </button>
       </div>
-      <div v-else class="device__confirm" role="group" :aria-label="`Revoke ${device.name}?`">
-        <p>
-          Revoke {{ device.name }}? It stops syncing at once, and it must be paired again to
-          connect.
-        </p>
-        <button type="button" class="btn btn--negative" :disabled="busy" @click="revoke">
-          Yes, revoke
-        </button>
-        <button type="button" class="btn btn--quiet" :disabled="busy" @click="confirming = false">
-          Keep
-        </button>
-      </div>
+      <ConfirmDialog
+        v-if="confirming"
+        :title="`Revoke ${device.name}?`"
+        confirm-label="Revoke"
+        :icon="MonitorIcon"
+        negative
+        :busy="busy"
+        :error="error"
+        @confirm="revoke"
+        @cancel="confirming = false"
+      >
+        <p>It stops syncing at once, and it must be paired again to connect.</p>
+      </ConfirmDialog>
     </template>
 
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <p v-if="error && !confirming" class="alert" role="alert">{{ error }}</p>
     <StatusMessage :message="status" />
   </li>
 </template>
@@ -214,7 +218,7 @@ async function revoke(): Promise<void> {
 }
 
 .device__name {
-  margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -230,32 +234,15 @@ async function revoke(): Promise<void> {
   min-width: 10rem;
 }
 
-.device__facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0;
-}
-
-.device__facts dd {
-  margin: 0;
+@media (max-width: 47.99rem) {
+  .device__rename .input {
+    flex-basis: 100%;
+  }
 }
 
 .device__toggles {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 1.5rem;
-}
-
-.device__confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.device__confirm p {
-  flex-basis: 100%;
-  margin: 0;
 }
 </style>

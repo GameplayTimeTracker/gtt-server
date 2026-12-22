@@ -1,5 +1,7 @@
 <script setup lang="ts">
 // The user's games with their total time, last played and whether the game is identified. Read-only (ADR 0048).
+import { EmptyState } from '@gtt/ui/components'
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import type { GameTotals, UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -37,14 +39,16 @@ onMounted(async () => {
     <PageHeading>Games</PageHeading>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="games === null" class="muted">Loading…</p>
-    <p v-else-if="games.length === 0" class="muted">
-      You have no games yet. Games appear here after a desktop app syncs with this server.
-    </p>
+    <section v-else-if="games.length === 0" class="panel">
+      <EmptyState :icon="GamepadIcon" title="You have no games yet.">
+        Games appear here after a desktop app syncs with this server.
+      </EmptyState>
+    </section>
     <ul v-else class="rows">
-      <li v-for="row in rows" :key="row.game.id" class="row">
-        <GameIcon :sgdb-id="row.game.sgdb_id" />
+      <li v-for="row in rows" :key="row.game.id" class="row row--link">
+        <GameIcon :name="row.game.display_name" :sgdb-id="row.game.sgdb_id" :size="40" />
         <div class="row__main">
-          <RouterLink to="game" :params="{ id: row.game.id }">{{
+          <RouterLink class="name-link" to="game" :params="{ id: row.game.id }">{{
             row.game.display_name
           }}</RouterLink>
           <span class="muted">

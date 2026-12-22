@@ -164,7 +164,7 @@ onMounted(() => {
         />
         <div
           ref="frame"
-          class="crop__frame"
+          class="crop__frame crop-shade"
           :style="frameStyle"
           tabindex="0"
           role="group"
@@ -240,6 +240,7 @@ onMounted(() => {
 }
 
 .crop__frame {
+  --crop-shade-edge: 3px;
   position: absolute;
   box-sizing: border-box;
   border: 3px solid var(--color-focus-ring);

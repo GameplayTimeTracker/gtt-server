@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatUntil, initials, publicName, triggerLabel } from './format'
+import {
+  counted,
+  formatBytes,
+  formatDay,
+  formatUntil,
+  initials,
+  publicName,
+  triggerLabel,
+} from './format'
 
 describe('formatBytes', () => {
   it('uses binary units', () => {
@@ -48,5 +56,18 @@ describe('initials, publicName and formatUntil', () => {
     expect(formatUntil(new Date(2026, 11, 20, 18, 30).toISOString(), now)).toBe('18:30')
     expect(formatUntil(new Date(2026, 11, 21, 2, 0).toISOString(), now)).toContain('2026')
     expect(formatUntil('nonsense', now)).toBe('nonsense')
+  })
+})
+
+describe('the words around numbers and dates', () => {
+  it('uses the singular for one', () => {
+    expect(counted(1, 'session')).toBe('1 session')
+    expect(counted(0, 'session')).toBe('0 sessions')
+    expect(counted(2, 'snapshot')).toBe('2 snapshots')
+  })
+
+  it('writes September with three letters, as the other months', () => {
+    expect(formatDay('2026-09-22')).toContain('Sep')
+    expect(formatDay('2026-09-22')).not.toContain('Sept')
   })
 })

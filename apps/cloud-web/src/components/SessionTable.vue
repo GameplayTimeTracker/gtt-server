@@ -25,7 +25,7 @@ const visibilityText = (visibility: string): string =>
 
 <template>
   <div class="table-wrap">
-    <table class="table">
+    <table class="table table--stack">
       <caption class="visually-hidden">
         Sessions, newest first
       </caption>
@@ -42,15 +42,17 @@ const visibilityText = (visibility: string): string =>
       <tbody>
         <tr v-for="session in sessions" :key="session.id">
           <td v-if="gameNames">
-            <RouterLink to="game" :params="{ id: session.user_game_id }">
+            <RouterLink class="name-link" to="game" :params="{ id: session.user_game_id }">
               {{ gameNames.get(session.user_game_id) ?? 'Unknown game' }}
             </RouterLink>
           </td>
-          <td>{{ formatDateTime(session.started_at) }}</td>
-          <td>{{ formatDuration(secondsBetween(session.started_at, session.ended_at)) }}</td>
-          <td>{{ sourceText(session.source) }}</td>
-          <td>{{ visibilityText(session.visibility) }}</td>
-          <td>
+          <td class="nowrap" data-label="Started">{{ formatDateTime(session.started_at) }}</td>
+          <td class="nowrap" data-label="Duration">
+            {{ formatDuration(secondsBetween(session.started_at, session.ended_at)) }}
+          </td>
+          <td data-label="Source">{{ sourceText(session.source) }}</td>
+          <td data-label="Visibility">{{ visibilityText(session.visibility) }}</td>
+          <td data-label="Device">
             {{ session.device_id ? (deviceNames.get(session.device_id) ?? 'Unknown device') : '—' }}
           </td>
         </tr>
@@ -58,30 +60,3 @@ const visibilityText = (visibility: string): string =>
     </table>
   </div>
 </template>
-
-<style scoped>
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 0.375rem 0.75rem;
-  text-align: left;
-  font-weight: normal;
-}
-
-.table thead th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
-}
-
-.table tbody tr {
-  border-bottom: 1px solid var(--color-border);
-}
-</style>

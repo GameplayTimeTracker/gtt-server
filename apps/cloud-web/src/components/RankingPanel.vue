@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // A ranking (ADR 0076, ADR 0078): overall, or of one verified game with `gameId`. The buttons choose the window
-// (the last 7 days, UTC days, or all time), and a checkbox ranks by tracked time only. The list has at most
+// (the last 7 days, UTC days, or all time), and a switch ranks by tracked time only. The list has at most
 // 100 entries; the caller's own entry is marked, and shown below the list when it ranks lower.
+import { EmptyState, SegmentedControl } from '@gtt/ui/components'
+import TrophyIcon from '@gtt/ui/icons/trophy.svg?component'
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Ranking, RankingBy, RankingWindow } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -12,6 +14,11 @@ import { sessionState } from '../stores/session'
 import RankingEntryRow from './RankingEntryRow.vue'
 
 const props = defineProps<{ gameId?: string | null; title: string }>()
+
+const PERIODS: readonly { value: RankingWindow; label: string }[] = [
+  { value: 'week', label: 'Last 7 days' },
+  { value: 'all_time', label: 'All time' },
+]
 
 const period = ref<RankingWindow>('week')
 const trackedOnly = ref(false)
@@ -46,33 +53,14 @@ watch([period, trackedOnly, () => props.gameId], load)
 
 <template>
   <section class="panel" aria-labelledby="ranking-title">
-    <h2 id="ranking-title">{{ title }}</h2>
-    <div class="ranking-controls">
-      <div class="ranking-controls__window" role="group" aria-label="Period">
-        <button
-          type="button"
-          class="btn"
-          :class="{ 'btn--quiet': period !== 'week' }"
-          :aria-pressed="period === 'week'"
-          @click="period = 'week'"
-        >
-          Last 7 days
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :class="{ 'btn--quiet': period !== 'all_time' }"
-          :aria-pressed="period === 'all_time'"
-          @click="period = 'all_time'"
-        >
-          All time
-        </button>
-      </div>
-      <label class="ranking-controls__tracked">
-        <input v-model="trackedOnly" type="checkbox" />
-        Tracked only
-      </label>
+    <div class="panel-head">
+      <h2 id="ranking-title">{{ title }}</h2>
+      <SegmentedControl v-model="period" label="Period" :options="PERIODS" />
     </div>
+    <label class="switch-row">
+      <input v-model="trackedOnly" type="checkbox" role="switch" class="switch" />
+      <span>Tracked only</span>
+    </label>
 
     <p v-if="error" class="alert" role="alert">
       {{ error }} <button type="button" class="btn btn--quiet" @click="load">Try again</button>
@@ -84,7 +72,11 @@ watch([period, trackedOnly, () => props.gameId], load)
         <template v-else-if="ranking.window === 'week'">The last 7 days · </template>
         Updated at {{ formatDateTime(ranking.computed_at) }}
       </p>
-      <p v-if="ranking.entries.length === 0" class="muted">Nobody is ranked in this period yet.</p>
+      <EmptyState
+        v-if="ranking.entries.length === 0 && !ranking.me"
+        :icon="TrophyIcon"
+        title="Nobody is ranked in this period yet."
+      />
       <div v-else class="table-wrap">
         <table class="table">
           <caption class="visually-hidden">
@@ -92,9 +84,9 @@ watch([period, trackedOnly, () => props.gameId], load)
           </caption>
           <thead>
             <tr>
-              <th scope="col">Rank</th>
+              <th scope="col" class="ranking-rank">Rank</th>
               <th scope="col">Player</th>
-              <th scope="col">{{ trackedOnly ? 'Tracked time' : 'Time' }}</th>
+              <th scope="col" class="ranking-time">{{ trackedOnly ? 'Tracked time' : 'Time' }}</th>
             </tr>
           </thead>
           <tbody>
@@ -106,14 +98,11 @@ watch([period, trackedOnly, () => props.gameId], load)
               :tracked="trackedOnly"
             />
           </tbody>
-        </table>
-      </div>
-      <div v-if="ranking.me" class="table-wrap ranking-me">
-        <table class="table">
-          <caption>
-            Your place
-          </caption>
-          <tbody>
+          <!-- The caller's own place, in the same table, so its columns line up with the list (audit W10). -->
+          <tbody v-if="ranking.me" class="ranking-me">
+            <tr>
+              <th colspan="3" scope="rowgroup" class="ranking-me__title">Your place</th>
+            </tr>
             <RankingEntryRow :entry="ranking.me" own :tracked="trackedOnly" />
           </tbody>
         </table>
@@ -123,47 +112,22 @@ watch([period, trackedOnly, () => props.gameId], load)
 </template>
 
 <style scoped>
-.ranking-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1.5rem;
+.ranking-rank {
+  width: 1%;
 }
 
-.ranking-controls__window {
-  display: flex;
-  gap: 0.5rem;
+.ranking-time {
+  width: 9rem;
 }
 
-.ranking-controls__tracked {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
+@media (max-width: 47.99rem) {
+  .ranking-time {
+    width: 1%;
+  }
 }
 
-.ranking-me caption {
-  padding: 0.375rem 0.75rem;
+.ranking-me__title {
   color: var(--color-text-muted);
-  text-align: left;
-}
-
-.table-wrap {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 0.375rem 0.75rem;
-  text-align: left;
-}
-
-.table th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
+  font-weight: 500;
 }
 </style>

@@ -28,11 +28,3 @@ const describedby = computed(
     <p v-if="error" :id="errorId" class="field__error" role="alert">{{ error }}</p>
   </div>
 </template>
-
-<style scoped>
-.field__error {
-  padding-left: 0.5rem;
-  border-left: 4px solid var(--color-button-negative);
-  overflow-wrap: anywhere;
-}
-</style>

@@ -2,6 +2,8 @@
 // Admin: invites. Create one (a role and a lifetime), list them, and revoke an unused one. The server returns the
 // token only when it creates the invite, so the full link shows once, from `location.origin` and the `path` of the
 // answer. The list never has a token.
+import { EmptyState } from '@gtt/ui/components'
+import KeyIcon from '@gtt/ui/icons/key.svg?component'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import type { InviteInfo, RoleInfo } from '../../api/bindings'
 import { isApiError } from '../../api/client'
@@ -148,13 +150,13 @@ onMounted(load)
       <StatusMessage :message="status" />
       <p v-if="rowError" class="alert" role="alert">{{ rowError }}</p>
       <p v-if="invites === null && !loadError" class="muted">Loading…</p>
-      <p v-else-if="invites?.length === 0" class="muted">There are no invites.</p>
-      <ul v-if="invites" class="rows">
+      <EmptyState v-else-if="invites?.length === 0" :icon="KeyIcon" title="There are no invites." />
+      <ul v-else-if="invites" class="rows">
         <li v-for="invite in invites" :key="invite.id" class="row">
           <div class="row__main">
-            <span>
+            <span class="invite">
+              <strong>Role: {{ invite.role }}</strong>
               <span class="tag">{{ STATUS_LABELS[invite.status] }}</span>
-              Role: {{ invite.role }}
             </span>
             <span class="muted">
               Created {{ formatDateTime(invite.created_at) }} by {{ invite.created_by.username }} ·
@@ -181,3 +183,12 @@ onMounted(load)
     </section>
   </section>
 </template>
+
+<style scoped>
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+</style>

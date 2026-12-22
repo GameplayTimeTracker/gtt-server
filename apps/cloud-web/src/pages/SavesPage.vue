@@ -1,11 +1,16 @@
 <script setup lang="ts">
 // The saves overview (ADR 0065): the user's storage use against the quota, and the games that have snapshots.
+import { EmptyState } from '@gtt/ui/components'
+import ChevronIcon from '@gtt/ui/icons/chevron-right.svg?component'
+import HardDriveIcon from '@gtt/ui/icons/hard-drive.svg?component'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import type { StorageUsage, UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getMyStorage, listUserGames } from '../api/endpoints'
+import GameIcon from '../components/GameIcon.vue'
 import PageHeading from '../components/PageHeading.vue'
-import { formatBytes, formatDateTime } from '../format'
+import { counted, formatBytes, formatDateTime } from '../format'
 import { describeError } from '../messages'
 
 const games = ref<UserGame[] | null>(null)
@@ -30,7 +35,15 @@ onMounted(async () => {
 
 <template>
   <section class="page">
-    <PageHeading>Saves</PageHeading>
+    <div class="page-head">
+      <PageHeading>Saves</PageHeading>
+      <div class="page-head__actions">
+        <RouterLink class="btn btn--quiet" to="savesTrash">
+          <TrashIcon class="icon" aria-hidden="true" />
+          Trash
+        </RouterLink>
+      </div>
+    </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="games === null || storage === null" class="muted">Loading…</p>
     <template v-else>
@@ -41,7 +54,7 @@ onMounted(async () => {
             {{ formatBytes(storage.used_bytes) }} of {{ formatBytes(storage.quota_bytes) }} used
           </p>
           <progress
-            class="storage-bar"
+            class="usage-bar"
             aria-label="Storage used"
             :max="storage.quota_bytes"
             :value="Math.min(storage.used_bytes, storage.quota_bytes)"
@@ -56,34 +69,31 @@ onMounted(async () => {
 
       <section class="panel" aria-labelledby="games-title">
         <h2 id="games-title">Games with saves</h2>
-        <p v-if="withSnapshots.length === 0" class="muted">
-          No saves are stored yet. Turn on cloud sync in the desktop app to back up your saves.
-        </p>
+        <EmptyState
+          v-if="withSnapshots.length === 0"
+          :icon="HardDriveIcon"
+          title="No saves are stored yet."
+        >
+          Turn on cloud sync in the desktop app to back up your saves.
+        </EmptyState>
         <ul v-else class="rows">
-          <li v-for="game in withSnapshots" :key="game.id" class="row">
+          <li v-for="game in withSnapshots" :key="game.id" class="row row--link">
+            <GameIcon :name="game.display_name" :sgdb-id="game.sgdb_id" :size="40" />
             <div class="row__main">
-              <RouterLink to="save" :params="{ userGameId: game.id }">{{
+              <RouterLink class="name-link" to="save" :params="{ userGameId: game.id }">{{
                 game.display_name
               }}</RouterLink>
               <span class="muted">
-                {{ game.snapshot_count }}
-                {{ game.snapshot_count === 1 ? 'snapshot' : 'snapshots' }}
+                {{ counted(game.snapshot_count ?? 0, 'snapshot') }}
                 <template v-if="game.latest_snapshot_at">
                   · newest {{ formatDateTime(game.latest_snapshot_at) }}
                 </template>
               </span>
             </div>
+            <ChevronIcon class="icon" aria-hidden="true" />
           </li>
         </ul>
-        <p><RouterLink to="savesTrash">Trash</RouterLink></p>
       </section>
     </template>
   </section>
 </template>
-
-<style scoped>
-.storage-bar {
-  width: 100%;
-  max-width: 30rem;
-}
-</style>

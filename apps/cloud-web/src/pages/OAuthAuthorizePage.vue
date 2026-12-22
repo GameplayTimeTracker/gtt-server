@@ -117,14 +117,14 @@ async function decide(decision: AuthorizeDecision): Promise<void> {
 </script>
 
 <template>
-  <section class="page page--narrow">
+  <section class="page">
     <template v-if="phase === 'invalid'">
       <PageHeading>Connect a device</PageHeading>
       <p class="alert" role="alert">{{ INVALID }}</p>
     </template>
     <template v-else-if="phase === 'consent' || phase === 'done'">
       <PageHeading>Connect {{ shownName }}?</PageHeading>
-      <template v-if="phase === 'consent'">
+      <section v-if="phase === 'consent'" class="panel" aria-label="Connection request">
         <p>
           GameplayTimeTracker on this computer asks to connect to the account
           <strong>{{ user?.username }}</strong>. It will sync your games and play sessions to this
@@ -150,7 +150,7 @@ async function decide(decision: AuthorizeDecision): Promise<void> {
             </button>
           </div>
         </form>
-      </template>
+      </section>
       <p v-else-if="formError" class="alert" role="alert">{{ formError }}</p>
       <StatusMessage :message="message" />
     </template>

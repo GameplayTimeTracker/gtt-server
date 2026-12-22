@@ -1,11 +1,16 @@
 // Dates in the user's locale and time zone.
+
+/** The locale data of British English has one four-letter month, "Sept". Every other month has three letters. */
+const withShortMonth = (format: Intl.DateTimeFormat, date: Date): string =>
+  format.format(date).replace(/\bSept\b/, 'Sep')
+
 const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 /** An RFC 3339 timestamp as local text. A value that is not a date comes back as it is. */
 export function formatDateTime(value: string | null | undefined): string {
   if (!value) return ''
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : formatter.format(date)
+  return Number.isNaN(date.getTime()) ? value : withShortMonth(formatter, date)
 }
 
 const MINUTE = 60
@@ -33,7 +38,7 @@ const dayFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 export function formatDay(day: string): string {
   const [y, m, d] = day.split('-').map(Number)
   if (!y || !m || !d) return day
-  return dayFormatter.format(new Date(y, m - 1, d))
+  return withShortMonth(dayFormatter, new Date(y, m - 1, d))
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -45,6 +50,10 @@ export function localDay(date: Date): string {
 
 /** The browser's IANA time zone. */
 export const browserTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/** A number with its noun: `1 session`, `2 sessions`. */
+export const counted = (count: number, noun: string): string =>
+  `${count} ${noun}${count === 1 ? '' : 's'}`
 
 const UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const
 

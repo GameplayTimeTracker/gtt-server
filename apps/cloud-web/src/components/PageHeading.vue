@@ -9,8 +9,8 @@
 
 <style scoped>
 .page-heading {
-  font-size: 1.75rem;
-  line-height: 1.25;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* A mouse click on a link does not need the ring on the heading that follows. */

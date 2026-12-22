@@ -2,10 +2,13 @@
 // The retention policies of a game (ADR 0062, ADR 0065): the desktop's sentence "Keep the newest [N] snapshots
 // [and | or] snapshots newer than [X] days", once for auto and once for manual snapshots. An empty box is no limit.
 // Save first asks the server with `dry_run`; when snapshots would move to the trash, a confirmation names the number.
+import { ConfirmDialog } from '@gtt/ui/components'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { onMounted, reactive, ref } from 'vue'
 import { isApiError } from '../api/client'
 import { getRetention, putRetention } from '../api/endpoints'
 import type { GameRetention, RetentionPolicy, RetentionRule } from '../api/bindings'
+import { counted } from '../format'
 import { describeError, fieldMessage } from '../messages'
 import StatusMessage from './StatusMessage.vue'
 
@@ -120,7 +123,7 @@ async function commit(body: GameRetention): Promise<void> {
   pending.value = null
   status.value =
     answer.trashed > 0
-      ? `Retention saved. ${answer.trashed} ${answer.trashed === 1 ? 'snapshot' : 'snapshots'} moved to the trash.`
+      ? `Retention saved. ${counted(answer.trashed, 'snapshot')} moved to the trash.`
       : 'Retention saved.'
   if (answer.trashed > 0) emit('trashed', answer.trashed)
 }
@@ -206,23 +209,23 @@ onMounted(async () => {
         </p>
       </fieldset>
 
-      <div v-if="pending" class="retention__confirm" role="group" aria-label="Confirm retention">
-        <p>
-          This moves {{ pending.trashed }} {{ pending.trashed === 1 ? 'snapshot' : 'snapshots' }} to
-          the trash. Continue?
-        </p>
-        <button type="button" class="btn btn--negative" :disabled="busy" @click="confirm">
-          Yes, save and move to the trash
-        </button>
-        <button type="button" class="btn btn--quiet" :disabled="busy" @click="pending = null">
-          Cancel
-        </button>
-      </div>
-      <div v-else class="form-actions">
+      <div class="form-actions">
         <button type="submit" class="btn" :disabled="busy">Save retention</button>
       </div>
     </form>
     <StatusMessage :message="status" />
+    <ConfirmDialog
+      v-if="pending"
+      title="Save retention?"
+      confirm-label="Save and move to the trash"
+      :icon="TrashIcon"
+      negative
+      :busy="busy"
+      @confirm="confirm"
+      @cancel="pending = null"
+    >
+      <p>This moves {{ counted(pending.trashed, 'snapshot') }} to the trash.</p>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -248,17 +251,5 @@ onMounted(async () => {
 
 .retention__number {
   width: 6rem;
-}
-
-.retention__confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.retention__confirm p {
-  flex-basis: 100%;
-  margin: 0;
 }
 </style>

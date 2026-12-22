@@ -14,14 +14,16 @@ defineProps<{ entry: RankingEntry; own: boolean; tracked: boolean }>()
     <td class="ranking-row__rank">{{ entry.rank }}</td>
     <td>
       <span class="ranking-row__player">
-        <UserAvatar :name="publicName(entry.user)" :avatar="entry.user.avatar" />
-        <RouterLink to="user" :params="{ id: entry.user.id }">{{
-          publicName(entry.user)
-        }}</RouterLink>
-        <span v-if="own" class="tag">You</span>
+        <UserAvatar :name="publicName(entry.user)" :avatar="entry.user.avatar" :size="32" />
+        <span class="ranking-row__name">
+          <RouterLink class="name-link" to="user" :params="{ id: entry.user.id }">{{
+            publicName(entry.user)
+          }}</RouterLink>
+          <span v-if="own" class="tag">You</span>
+        </span>
       </span>
     </td>
-    <td>
+    <td class="nowrap">
       <SourceTotal
         :seconds="tracked ? entry.sources.tracked : entry.total_seconds"
         :sources="entry.sources"
@@ -36,9 +38,18 @@ defineProps<{ entry: RankingEntry; own: boolean; tracked: boolean }>()
 }
 
 .ranking-row__player {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+/* The tag goes under a long name, which breaks between its words first. */
+.ranking-row__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
 }
 
 .ranking-row--own {

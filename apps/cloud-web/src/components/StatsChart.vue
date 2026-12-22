@@ -3,7 +3,7 @@
 // numbers go into SVG attributes. The colors come from the classes of the style block, and each is a theme token that
 // the contrast table covers. There is no chart library, no `style` attribute and no HTML built from text.
 // The text alternative is the caption and the table under the chart.
-import { computed, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import type { DailyStatsDay } from '../api/bindings'
 import { formatDay, formatDuration } from '../format'
 import {
@@ -23,7 +23,20 @@ const props = defineProps<{
 
 const captionId = useId()
 const top = computed(() => topGames(props.days))
-const layout = computed(() => layoutStack(props.days, top.value))
+// The chart is drawn in the width it has on the page. Without `ResizeObserver` it keeps its default width and scales.
+const figure = ref<HTMLElement | null>(null)
+const width = ref(CHART_WIDTH)
+let observer: ResizeObserver | null = null
+onMounted(() => {
+  if (!figure.value || typeof ResizeObserver !== 'function') return
+  observer = new ResizeObserver(([entry]) => {
+    const found = Math.round(entry?.contentRect.width ?? 0)
+    if (found > 0) width.value = found
+  })
+  observer.observe(figure.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
+const layout = computed(() => layoutStack(props.days, top.value, width.value))
 const hasOther = computed(() =>
   layout.value.bars.some((b) => b.segments.some((s) => s.series === SERIES_COLORS)),
 )
@@ -60,13 +73,13 @@ function describeDay(bar: {
 </script>
 
 <template>
-  <figure class="figure">
+  <figure ref="figure" class="figure">
     <figcaption :id="captionId" class="figure__caption">{{ caption }}</figcaption>
     <svg
       class="chart"
       role="img"
       :aria-labelledby="captionId"
-      :viewBox="`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`"
+      :viewBox="`0 0 ${width} ${CHART_HEIGHT}`"
     >
       <line
         class="axis"
@@ -131,7 +144,7 @@ function describeDay(bar: {
         />
         <text
           class="label"
-          :x="label.x"
+          :x="label.textX"
           :y="layout.plot.bottom + layout.tick + 14"
           text-anchor="middle"
         >
@@ -149,7 +162,7 @@ function describeDay(bar: {
 
     <details class="figure__table">
       <summary>Show as table</summary>
-      <table class="table">
+      <table class="table chart-table">
         <caption>
           Playtime per day,
           {{ rangeText }}
@@ -185,6 +198,7 @@ function describeDay(bar: {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  min-width: 0;
   margin: 0;
 }
 
@@ -211,7 +225,7 @@ function describeDay(bar: {
 
 .label {
   fill: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* One color per game, from tokens that the contrast table asks 3:1 of on the surface. A thin line in the
@@ -232,13 +246,14 @@ function describeDay(bar: {
 }
 .bar--2,
 .swatch--2 {
-  fill: var(--color-button);
-  background: var(--color-button);
-}
-.bar--3,
-.swatch--3 {
   fill: var(--color-progress-end);
   background: var(--color-progress-end);
+}
+/* The text color, because the button color is too close to the first one in Light. */
+.bar--3,
+.swatch--3 {
+  fill: var(--color-text);
+  background: var(--color-text);
 }
 .bar--4,
 .swatch--4 {
@@ -268,36 +283,20 @@ function describeDay(bar: {
   cursor: pointer;
 }
 
-.table {
-  width: 100%;
-  margin-top: 0.5rem;
-  border-collapse: collapse;
-}
-
-.table caption {
-  padding-bottom: 0.5rem;
+.chart-table caption {
+  padding: 0.5rem 0;
   text-align: left;
   color: var(--color-text-muted);
 }
 
-.table th,
-.table td {
-  padding: 0.25rem 0.5rem;
-  text-align: left;
-  font-weight: normal;
-}
-
-.table thead th,
-.table tfoot th {
-  font-weight: 600;
-}
-
-.table thead th {
-  border-bottom: 1px solid var(--color-text-muted);
-}
-
-.table tfoot th,
-.table tfoot td {
+.chart-table tfoot th,
+.chart-table tfoot td {
   border-top: 1px solid var(--color-text-muted);
+  border-bottom: 0;
+}
+
+.chart-table tbody th {
+  border-bottom: 1px solid var(--color-border);
+  font-weight: 400;
 }
 </style>

@@ -1,19 +1,26 @@
 <script setup lang="ts">
 // Stats: a daily stacked chart for the last 7, 30 or 90 days, and the totals per game. The server counts the days in
 // the time zone that the browser sends (ADR 0022, ADR 0048). Read-only.
+import { EmptyState, SegmentedControl } from '@gtt/ui/components'
+import ChartIcon from '@gtt/ui/icons/chart.svg?component'
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
 import { computed, onMounted, ref, watch } from 'vue'
 import type { DailyStats, GameTotals, UserGame } from '../api/bindings'
 import { isApiError } from '../api/client'
 import { getDailyStats, getGameTotals, listUserGames } from '../api/endpoints'
+import GameIcon from '../components/GameIcon.vue'
 import PageHeading from '../components/PageHeading.vue'
 import StatsChart from '../components/StatsChart.vue'
 import { browserTimeZone, formatDuration, localDay } from '../format'
 import { describeError } from '../messages'
 
-const RANGES = [7, 30, 90] as const
-type Range = (typeof RANGES)[number]
+const RANGES = [
+  { value: '7', label: '7 days' },
+  { value: '30', label: '30 days' },
+  { value: '90', label: '90 days' },
+] as const
 
-const range = ref<Range>(30)
+const range = ref<(typeof RANGES)[number]['value']>('30')
 const daily = ref<DailyStats | null>(null)
 const totals = ref<GameTotals[] | null>(null)
 const games = ref<UserGame[]>([])
@@ -26,6 +33,7 @@ const perGame = computed(() =>
     .map((t) => ({
       id: t.user_game_id,
       name: gameNames.value.get(t.user_game_id) ?? 'Unknown game',
+      sgdbId: games.value.find((g) => g.id === t.user_game_id)?.sgdb_id ?? null,
       seconds: t.totals.total_seconds,
     }))
     .toSorted((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name)),
@@ -41,7 +49,7 @@ function dateRange(days: number): { from: string; to: string } {
 async function loadDaily(): Promise<void> {
   const mine = ++generation
   daily.value = null
-  const { from, to } = dateRange(range.value)
+  const { from, to } = dateRange(Number(range.value))
   try {
     const answer = await getDailyStats(from, to, browserTimeZone())
     if (mine === generation) daily.value = answer
@@ -71,34 +79,34 @@ watch(range, () => void loadDaily())
     <PageHeading>Stats</PageHeading>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
-    <div class="ranges" role="group" aria-label="Range">
-      <button
-        v-for="days in RANGES"
-        :key="days"
-        type="button"
-        :class="['btn', { 'btn--quiet': range !== days }]"
-        :aria-pressed="range === days"
-        @click="range = days"
-      >
-        {{ days }} days
-      </button>
-    </div>
-
     <section class="panel" aria-labelledby="daily-title">
-      <h2 id="daily-title">Per day</h2>
+      <div class="panel-head">
+        <h2 id="daily-title">Per day</h2>
+        <SegmentedControl v-model="range" label="Range" :options="RANGES" />
+      </div>
       <p v-if="daily === null && !error" class="muted">Loading…</p>
+      <EmptyState
+        v-else-if="daily && !daily.days.some((day) => day.games.length > 0)"
+        :icon="ChartIcon"
+        title="No playtime in this range."
+      />
       <StatsChart v-else-if="daily" :days="daily.days" :game-names="gameNames" />
     </section>
 
     <section class="panel" aria-labelledby="games-title">
       <h2 id="games-title">All time, per game</h2>
       <p v-if="totals === null && !error" class="muted">Loading…</p>
-      <p v-else-if="perGame.length === 0 && totals" class="muted">
-        No games yet. They appear here after a desktop app syncs with this server.
-      </p>
+      <EmptyState
+        v-else-if="perGame.length === 0 && totals"
+        :icon="GamepadIcon"
+        title="No games yet."
+      >
+        They appear here after a desktop app syncs with this server.
+      </EmptyState>
       <ul v-else class="rows">
-        <li v-for="game in perGame" :key="game.id" class="row">
-          <RouterLink class="row__main" to="game" :params="{ id: game.id }">{{
+        <li v-for="game in perGame" :key="game.id" class="row row--link">
+          <GameIcon :name="game.name" :sgdb-id="game.sgdbId" />
+          <RouterLink class="row__main name-link" to="game" :params="{ id: game.id }">{{
             game.name
           }}</RouterLink>
           <span>{{ formatDuration(game.seconds) }}</span>
@@ -107,10 +115,3 @@ watch(range, () => void loadDaily())
     </section>
   </section>
 </template>
-
-<style scoped>
-.ranges {
-  display: flex;
-  gap: 0.5rem;
-}
-</style>

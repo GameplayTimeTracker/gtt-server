@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // Now playing (ADR 0078): the public live sessions, newest start first. The list comes from the one presence stream
 // of the browser (`presence/stream.ts`). Until it has sent the first list, the page shows one read of the feed.
+import { EmptyState } from '@gtt/ui/components'
+import BroadcastIcon from '@gtt/ui/icons/broadcast.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import type { LivePresence } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -31,7 +33,9 @@ onMounted(async () => {
     <PageHeading>Now playing</PageHeading>
     <p v-if="error && entries === null" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="entries === null" class="muted">Loading…</p>
-    <p v-else-if="entries.length === 0" class="muted">Nobody is playing right now.</p>
+    <section v-else-if="entries.length === 0" class="panel">
+      <EmptyState :icon="BroadcastIcon" title="Nobody is playing right now." />
+    </section>
     <NowPlayingList v-else :entries="entries" />
   </section>
 </template>

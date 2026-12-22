@@ -1,5 +1,7 @@
 <script setup lang="ts">
 // The paired desktops (ADR 0043, ADR 0048): rename, the upload and download permissions, and revoke.
+import { EmptyState } from '@gtt/ui/components'
+import MonitorIcon from '@gtt/ui/icons/monitor.svg?component'
 import { onMounted, ref } from 'vue'
 import type { Device } from '../api/bindings'
 import { isApiError } from '../api/client'
@@ -33,9 +35,11 @@ onMounted(load)
     <PageHeading>Devices</PageHeading>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-else-if="devices === null" class="muted">Loading…</p>
-    <p v-else-if="devices.length === 0" class="muted">
-      No desktop is paired yet. Pair one from the desktop app's settings.
-    </p>
+    <section v-else-if="devices.length === 0" class="panel">
+      <EmptyState :icon="MonitorIcon" title="No desktop is paired yet.">
+        Pair one from the desktop app's settings.
+      </EmptyState>
+    </section>
     <ul v-else class="devices">
       <DeviceRow
         v-for="device in devices"
@@ -52,7 +56,7 @@ onMounted(load)
 .devices {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 1.5rem;
   margin: 0;
   padding: 0;
   list-style: none;

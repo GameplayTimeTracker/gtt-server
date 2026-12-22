@@ -3,6 +3,8 @@
 // removal of the current picture, and the history of up to 5 pictures with Use this picture and Delete. Every
 // answer of the server is the whole list, so the section shows what the server says. The session store gets the new
 // current picture, so the header changes too.
+import { ConfirmDialog, IconButton } from '@gtt/ui/components'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { computed, onMounted, ref } from 'vue'
 import type { ProfilePicture, ProfilePictures } from '../api/bindings'
 import { isApiError, type ApiError } from '../api/client'
@@ -13,7 +15,7 @@ import {
   selectPicture,
   uploadPicture,
 } from '../api/endpoints'
-import { formatDateTime, publicName } from '../format'
+import { publicName } from '../format'
 import { describeError } from '../messages'
 import {
   PICTURE_ACCEPT,
@@ -25,6 +27,7 @@ import {
 import { serverInfoState } from '../stores/serverInfo'
 import { sessionState, setAvatar } from '../stores/session'
 import PictureCropper from './PictureCropper.vue'
+import PictureRow from './PictureRow.vue'
 import StatusMessage from './StatusMessage.vue'
 import UserAvatar from './UserAvatar.vue'
 
@@ -36,6 +39,7 @@ const busy = ref(false)
 const picking = ref<File | null>(null)
 const cropError = ref<string | null>(null)
 const confirming = ref<ProfilePicture | null>(null)
+const removing = ref(false)
 const input = ref<HTMLInputElement | null>(null)
 
 const enabled = computed(() => serverInfoState.info?.pictures === true)
@@ -124,7 +128,10 @@ async function save(square: Square | null): Promise<void> {
   }
 }
 
-const remove = () => act(removeCurrentPicture, 'Your picture was removed.')
+async function remove(): Promise<void> {
+  await act(removeCurrentPicture, 'Your picture was removed.')
+  removing.value = false
+}
 const use = (picture: ProfilePicture) =>
   act(() => selectPicture(picture.id), 'This picture is now your picture.')
 
@@ -132,14 +139,11 @@ async function confirmDelete(): Promise<void> {
   const picture = confirming.value
   if (!picture) return
   const wasCurrent = picture.id === current.value
-  if (
-    await act(
-      () => deletePicture(picture.id),
-      wasCurrent ? 'The picture was deleted. You have no picture now.' : 'The picture was deleted.',
-    )
-  ) {
-    confirming.value = null
-  }
+  await act(
+    () => deletePicture(picture.id),
+    wasCurrent ? 'The picture was deleted. You have no picture now.' : 'The picture was deleted.',
+  )
+  confirming.value = null
 }
 </script>
 
@@ -151,38 +155,34 @@ async function confirmDelete(): Promise<void> {
     </p>
     <p v-else-if="pictures === null" class="muted">Loading…</p>
     <template v-else>
+      <!-- The picture, and its buttons in a column beside it, as on the desktop (ADR 0093). -->
       <div class="picture__current">
-        <UserAvatar :name="name" :avatar="current" :size="128" />
-        <p class="muted">
-          {{
-            current ? 'This is your picture.' : 'You have no picture. Your initials show instead.'
-          }}
-        </p>
+        <UserAvatar :name="name" :avatar="current" :size="96" />
+        <div class="picture__actions">
+          <input
+            ref="input"
+            type="file"
+            class="visually-hidden"
+            :accept="PICTURE_ACCEPT"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="onFile"
+          />
+          <button type="button" class="btn" :disabled="busy" @click="input?.click()">
+            Upload a picture…
+          </button>
+          <IconButton
+            v-if="current"
+            label="Remove picture"
+            :icon="TrashIcon"
+            variant="quiet"
+            :disabled="busy"
+            @click="removing = true"
+          />
+        </div>
       </div>
-      <div class="form-actions">
-        <input
-          ref="input"
-          type="file"
-          class="visually-hidden"
-          :accept="PICTURE_ACCEPT"
-          tabindex="-1"
-          aria-hidden="true"
-          @change="onFile"
-        />
-        <button type="button" class="btn" :disabled="busy" @click="input?.click()">
-          Upload a picture…
-        </button>
-        <button
-          v-if="current"
-          type="button"
-          class="btn btn--quiet"
-          :disabled="busy"
-          @click="remove"
-        >
-          Remove picture
-        </button>
-      </div>
-      <p class="muted">A JPEG, PNG, WebP or SVG file of at most 10 MiB.</p>
+      <p v-if="!current" class="muted">You have no picture. Your initials show instead.</p>
+      <p class="field__hint">A JPEG, PNG, WebP or SVG file of at most 10 MiB.</p>
       <p v-if="error" class="alert" role="alert">{{ error }}</p>
       <StatusMessage :message="status" />
 
@@ -198,34 +198,19 @@ async function confirmDelete(): Promise<void> {
       <template v-if="list.length > 0">
         <h3 id="history-title">Your pictures</h3>
         <ul class="rows" aria-labelledby="history-title">
-          <li v-for="(picture, index) in list" :key="picture.id" class="row picture__row">
-            <UserAvatar :name="name" :avatar="picture.id" :size="48" />
-            <span class="picture__when">
-              {{ formatDateTime(picture.created_at) }}
-              <span v-if="picture.id === current" class="tag">Current</span>
-            </span>
-            <button
-              v-if="picture.id !== current"
-              type="button"
-              class="btn btn--quiet"
-              :disabled="busy"
-              :aria-label="`Use picture ${index + 1}`"
-              @click="use(picture)"
-            >
-              Use this picture
-            </button>
-            <button
-              type="button"
-              class="btn btn--quiet"
-              :disabled="busy"
-              :aria-label="`Delete picture ${index + 1}`"
-              @click="confirming = picture"
-            >
-              Delete
-            </button>
-          </li>
+          <PictureRow
+            v-for="(picture, index) in list"
+            :key="picture.id"
+            :picture="picture"
+            :number="index + 1"
+            :name="name"
+            :current="picture.id === current"
+            :busy="busy"
+            @use="use(picture)"
+            @delete="confirming = picture"
+          />
         </ul>
-        <p class="muted">
+        <p class="field__hint">
           Pictures are kept up to {{ PICTURE_HISTORY_MAX }}.
           <template v-if="full">
             You have {{ PICTURE_HISTORY_MAX }}: the next upload deletes the oldest picture that is
@@ -238,14 +223,28 @@ async function confirmDelete(): Promise<void> {
         </p>
       </template>
 
-      <section
-        v-if="confirming"
-        class="dialog"
-        role="dialog"
-        aria-labelledby="delete-picture-title"
-        @keydown.esc="confirming = null"
+      <ConfirmDialog
+        v-if="removing"
+        title="Remove your picture?"
+        confirm-label="Remove picture"
+        :icon="TrashIcon"
+        negative
+        :busy="busy"
+        @confirm="remove"
+        @cancel="removing = false"
       >
-        <h3 id="delete-picture-title">Delete this picture?</h3>
+        <p>Your initials show instead. The picture stays in your history.</p>
+      </ConfirmDialog>
+      <ConfirmDialog
+        v-if="confirming"
+        title="Delete this picture?"
+        confirm-label="Delete picture"
+        :icon="TrashIcon"
+        negative
+        :busy="busy"
+        @confirm="confirmDelete"
+        @cancel="confirming = null"
+      >
         <p>
           The picture is deleted for good.
           <template v-if="confirming.id === current">
@@ -253,15 +252,7 @@ async function confirmDelete(): Promise<void> {
             instead.
           </template>
         </p>
-        <div class="form-actions">
-          <button type="button" class="btn btn--negative" :disabled="busy" @click="confirmDelete">
-            Delete picture
-          </button>
-          <button type="button" class="btn btn--quiet" :disabled="busy" @click="confirming = null">
-            Cancel
-          </button>
-        </div>
-      </section>
+      </ConfirmDialog>
     </template>
   </section>
 </template>
@@ -273,13 +264,10 @@ async function confirmDelete(): Promise<void> {
   gap: 1rem;
 }
 
-.picture__when {
-  flex: 1;
-}
-
-.dialog {
-  padding: 1rem;
-  border: 2px solid var(--color-border);
-  border-radius: var(--radius-md);
+.picture__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
 }
 </style>

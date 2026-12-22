@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // Admin: the catalog and its merge (ADR 0085, ADR 0087). The list has a search box and "Unverified only", in pages.
 // "Merge into…" on a row picks the source; the same list then picks the target. The page reads the preview and shows
-// a confirmation that names both games and each folded user. "Merge" is the only button that writes.
+// a modal that names both games and each folded user. "Merge" is the only button that writes.
+import { ConfirmDialog, EmptyState } from '@gtt/ui/components'
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CatalogGame, CatalogMergePreview } from '../../api/bindings'
 import { isApiError } from '../../api/client'
@@ -10,6 +12,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import PageHeading from '../../components/PageHeading.vue'
 import StatusMessage from '../../components/StatusMessage.vue'
 import TextField from '../../components/TextField.vue'
+import { counted } from '../../format'
 import { describeError } from '../../messages'
 
 const SEARCH_DELAY_MS = 300
@@ -25,7 +28,6 @@ const status = ref<string | null>(null)
 /** The game that is picked to be merged away, while the admin picks the target. */
 const source = ref<CatalogGame | null>(null)
 const preview = ref<CatalogMergePreview | null>(null)
-const dialog = ref<HTMLElement | null>(null)
 const dialogError = ref<string | null>(null)
 const merging = ref(false)
 
@@ -111,15 +113,6 @@ async function choose(target: CatalogGame): Promise<void> {
     return
   }
   dialogError.value = null
-  await nextTick()
-  dialog.value?.querySelector('button')?.focus()
-}
-
-async function cancelDialog(): Promise<void> {
-  preview.value = null
-  await nextTick()
-  const id = source.value?.id
-  if (id) document.getElementById(`pick-${id}`)?.focus()
 }
 
 async function merge(): Promise<void> {
@@ -129,7 +122,7 @@ async function merge(): Promise<void> {
   dialogError.value = null
   try {
     const result = await mergeGames(current.from.id, current.into.id)
-    status.value = `${current.from.name} was merged into ${current.into.name}: ${result.user_games_moved} user games moved, ${result.user_games_folded} folded, ${result.external_ids_moved} external IDs moved.`
+    status.value = `${current.from.name} was merged into ${current.into.name}: ${counted(result.user_games_moved, 'user game')} moved, ${result.user_games_folded} folded, ${counted(result.external_ids_moved, 'external ID')} moved.`
     preview.value = null
     source.value = null
     await load()
@@ -152,49 +145,70 @@ onBeforeUnmount(clearTimer)
     <StatusMessage :message="status" />
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
-    <form class="form filters" novalidate @submit.prevent="load">
-      <TextField v-model="search" label="Search games" type="text" autocomplete="off" />
-      <div class="checkbox">
-        <input id="unverified-only" v-model="unverified" type="checkbox" />
-        <label for="unverified-only">Unverified only</label>
+    <section class="panel" aria-label="Games of the catalog">
+      <form class="filters" novalidate @submit.prevent="load">
+        <TextField
+          v-model="search"
+          class="filters__search"
+          label="Search games"
+          type="text"
+          autocomplete="off"
+        />
+        <div class="filters__switch">
+          <input
+            id="unverified-only"
+            v-model="unverified"
+            type="checkbox"
+            role="switch"
+            class="switch"
+          />
+          <label for="unverified-only">Unverified only</label>
+        </div>
+      </form>
+
+      <div v-if="source && !preview" class="notice pick">
+        <p role="status">Pick the game to merge <strong>{{ source.name }}</strong> into.</p>
+        <button type="button" class="btn btn--quiet" @click="cancelPick">Cancel</button>
       </div>
-    </form>
 
-    <p v-if="source && !preview" class="notice" role="status">
-      Pick the game to merge <strong>{{ source.name }}</strong> into.
-      <button type="button" class="btn btn--quiet" @click="cancelPick">Cancel</button>
-    </p>
-
-    <p v-if="games === null && !error" class="muted">Loading…</p>
-    <p v-else-if="games && games.length === 0" class="muted">No games match.</p>
-    <div v-else-if="games" class="table-wrap">
-      <table class="table">
-        <caption class="visually-hidden">
-          Catalog games, by name
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">Year</th>
-            <th scope="col">SGDB IDs</th>
-            <th scope="col">Verified</th>
-            <th scope="col">Players</th>
-            <th scope="col"><span class="visually-hidden">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="game in games" :key="game.id">
-            <td>
-              {{ game.name }}
-              <span v-if="game.id === source?.id" class="muted">(to be merged)</span>
-            </td>
-            <td>{{ game.release_year ?? '-' }}</td>
-            <td>{{ game.sgdb_ids.length > 0 ? game.sgdb_ids.join(', ') : '-' }}</td>
-            <td>{{ game.verified ? 'Verified' : 'Not verified' }}</td>
-            <td>{{ game.user_game_count }}</td>
-            <td>
-              <template v-if="source === null">
+      <p v-if="games === null && !error" class="muted">Loading…</p>
+      <EmptyState
+        v-else-if="games && games.length === 0"
+        :icon="GamepadIcon"
+        title="No games match."
+      />
+      <div v-else-if="games" class="table-wrap">
+        <table class="table table--stack">
+          <caption class="visually-hidden">
+            Catalog games, by name
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Year</th>
+              <th scope="col">SGDB IDs</th>
+              <th scope="col">Verified</th>
+              <th scope="col">Players</th>
+              <th scope="col"><span class="visually-hidden">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="game in games" :key="game.id">
+              <td>
+                <strong>{{ game.name }}</strong>
+                <span v-if="game.id === source?.id" class="muted"> (to be merged)</span>
+              </td>
+              <td data-label="Year">{{ game.release_year ?? '—' }}</td>
+              <td data-label="SGDB IDs">
+                {{ game.sgdb_ids.length > 0 ? game.sgdb_ids.join(', ') : '—' }}
+              </td>
+              <td class="nowrap" data-label="Verified">
+                {{ game.verified ? 'Verified' : 'Not verified' }}
+              </td>
+              <td data-label="Players">{{ game.user_game_count }}</td>
+              <td class="table__actions">
                 <button
+                  v-if="source === null"
                   :id="`merge-${game.id}`"
                   type="button"
                   class="btn btn--quiet"
@@ -203,105 +217,96 @@ onBeforeUnmount(clearTimer)
                 >
                   Merge into…
                 </button>
-              </template>
-              <button
-                v-else-if="game.id !== source.id"
-                :id="`pick-${game.id}`"
-                type="button"
-                class="btn btn--quiet"
-                :disabled="preview !== null"
-                :aria-label="`Merge ${source.name} into ${game.name}`"
-                @click="choose(game)"
-              >
-                Merge into this game
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <button
-      v-if="nextAfter !== null"
-      type="button"
-      class="btn btn--quiet"
-      :disabled="loadingMore"
-      @click="loadMore"
-    >
-      Load more
-    </button>
-
-    <section
-      v-if="preview"
-      ref="dialog"
-      class="panel dialog"
-      role="dialog"
-      aria-labelledby="merge-title"
-      aria-describedby="merge-text"
-      @keydown.escape="cancelDialog"
-    >
-      <h2 id="merge-title">Merge {{ preview.from.name }} into {{ preview.into.name }}</h2>
-      <div id="merge-text">
-        <p>
-          <strong>{{ preview.from.name }}</strong> is merged into
-          <strong>{{ preview.into.name }}</strong>, which keeps its own name, year and verification.
-          {{ preview.user_games_moved }} user games move to {{ preview.into.name }}.
-        </p>
-        <template v-if="preview.folds.length > 0">
-          <p>These users have a game of each. The two are folded into one:</p>
-          <ul>
-            <li v-for="fold in preview.folds" :key="fold.user_id">
-              {{ fold.username }}: the game <strong>{{ fold.kept_display_name }}</strong> stays, the
-              game <strong>{{ fold.folded_display_name }}</strong> is folded into it.
-            </li>
-          </ul>
-        </template>
-        <p v-else>No user has a game of each, so nothing is folded.</p>
-        <p>
-          The merge cannot be undone. Afterwards the retention rules may move snapshots of a folded
-          game to the trash.
-        </p>
+                <button
+                  v-else-if="game.id !== source.id"
+                  :id="`pick-${game.id}`"
+                  type="button"
+                  class="btn btn--quiet"
+                  :aria-label="`Merge ${source.name} into ${game.name}`"
+                  @click="choose(game)"
+                >
+                  Merge into this
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <p v-if="dialogError" class="alert" role="alert">{{ dialogError }}</p>
-      <div class="form-actions">
-        <button type="button" class="btn btn--negative" :disabled="merging" @click="merge">
-          Merge
-        </button>
-        <button type="button" class="btn btn--quiet" :disabled="merging" @click="cancelDialog">
-          Cancel
-        </button>
-      </div>
+      <button
+        v-if="nextAfter !== null"
+        type="button"
+        class="btn btn--quiet load-more"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        Load more
+      </button>
     </section>
+
+    <ConfirmDialog
+      v-if="preview"
+      :title="`Merge ${preview.from.name} into ${preview.into.name}`"
+      confirm-label="Merge"
+      :icon="GamepadIcon"
+      negative
+      :busy="merging"
+      :error="dialogError"
+      @confirm="merge"
+      @cancel="preview = null"
+    >
+      <p>
+        <strong>{{ preview.from.name }}</strong> is merged into
+        <strong>{{ preview.into.name }}</strong>, which keeps its own name, year and verification.
+        {{ counted(preview.user_games_moved, 'user game') }}
+        {{ preview.user_games_moved === 1 ? 'moves' : 'move' }} to {{ preview.into.name }}.
+      </p>
+      <template v-if="preview.folds.length > 0">
+        <p>These users have a game of each. The two are folded into one:</p>
+        <ul class="folds">
+          <li v-for="fold in preview.folds" :key="fold.user_id">
+            {{ fold.username }}: the game <strong>{{ fold.kept_display_name }}</strong> stays, the
+            game <strong>{{ fold.folded_display_name }}</strong> is folded into it.
+          </li>
+        </ul>
+      </template>
+      <p v-else>No user has a game of each, so nothing is folded.</p>
+      <p>
+        The merge cannot be undone. Afterwards the retention rules may move snapshots of a folded
+        game to the trash.
+      </p>
+    </ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
-.table-wrap {
-  overflow-x: auto;
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1.5rem;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
+.filters__search {
+  flex: 1 1 16rem;
 }
 
-.table th,
-.table td {
-  padding: 0.375rem 0.75rem;
-  text-align: left;
-}
-
-.table th {
-  border-bottom: 1px solid var(--color-text-muted);
-  font-weight: 600;
-}
-
-.dialog {
-  border: 2px solid var(--color-border);
-}
-
-.checkbox {
+.filters__switch {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.75rem;
+  min-height: 2.5rem;
+}
+
+.pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.folds {
+  margin: 0;
+  padding-left: 1.25rem;
 }
 </style>

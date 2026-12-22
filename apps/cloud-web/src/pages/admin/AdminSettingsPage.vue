@@ -1,6 +1,9 @@
 <script setup lang="ts">
 // Admin: the registration mode (`closed`, `invite` or `open`). It needs the permission `server.settings`.
-import { onMounted, ref } from 'vue'
+import GlobeIcon from '@gtt/ui/icons/globe.svg?component'
+import KeyIcon from '@gtt/ui/icons/key.svg?component'
+import LockIcon from '@gtt/ui/icons/lock.svg?component'
+import { onMounted, ref, type Component } from 'vue'
 import type { RegistrationMode } from '../../api/bindings'
 import { isApiError } from '../../api/client'
 import { getRegistration, setRegistration } from '../../api/endpoints'
@@ -11,15 +14,22 @@ import { useForm } from '../../composables/useForm'
 import { describeError } from '../../messages'
 import { patchServerInfo } from '../../stores/serverInfo'
 
-const MODES: readonly { value: RegistrationMode; label: string; help: string }[] = [
-  { value: 'closed', label: 'Closed', help: 'Only admins create accounts.' },
-  {
-    value: 'invite',
-    label: 'Invite only',
-    help: 'Anyone with a single-use invite link can create an account.',
-  },
-  { value: 'open', label: 'Open', help: 'Anyone who can reach this server can create an account.' },
-]
+const MODES: readonly { value: RegistrationMode; label: string; help: string; icon: Component }[] =
+  [
+    { value: 'closed', label: 'Closed', icon: LockIcon, help: 'Only admins create accounts.' },
+    {
+      value: 'invite',
+      label: 'Invite only',
+      icon: KeyIcon,
+      help: 'Anyone with a single-use invite link can create an account.',
+    },
+    {
+      value: 'open',
+      label: 'Open',
+      icon: GlobeIcon,
+      help: 'Anyone who can reach this server can create an account.',
+    },
+  ]
 
 const mode = ref<RegistrationMode | null>(null)
 const saved = ref<RegistrationMode | null>(null)
@@ -61,13 +71,14 @@ onMounted(load)
       {{ loadError }} <button type="button" class="btn btn--quiet" @click="load">Try again</button>
     </p>
     <form v-if="mode !== null" class="panel form" @submit.prevent="onSave">
-      <fieldset class="modes">
-        <legend>Who can create an account?</legend>
-        <label v-for="option in MODES" :key="option.value" class="mode">
+      <h2 id="modes-title">Who can create an account?</h2>
+      <fieldset class="choices" aria-labelledby="modes-title">
+        <label v-for="option in MODES" :key="option.value" class="choice">
           <input v-model="mode" type="radio" name="registration-mode" :value="option.value" />
+          <component :is="option.icon" class="icon" aria-hidden="true" />
           <span>
-            <span class="mode__label">{{ option.label }}</span>
-            <span class="muted mode__help">{{ option.help }}</span>
+            <span class="choice__label">{{ option.label }}</span>
+            <span class="choice__text">{{ option.help }}</span>
           </span>
         </label>
       </fieldset>
@@ -80,39 +91,3 @@ onMounted(load)
     <p v-else-if="!loadError" class="muted">Loading…</p>
   </section>
 </template>
-
-<style scoped>
-.modes {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.modes legend {
-  margin-bottom: 0.5rem;
-  padding: 0;
-  font-weight: 600;
-}
-
-.mode {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-}
-
-.mode input {
-  margin-top: 0.4rem;
-}
-
-.mode__label,
-.mode__help {
-  display: block;
-}
-
-.mode__label {
-  font-weight: 600;
-}
-</style>

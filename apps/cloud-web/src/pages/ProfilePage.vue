@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // The user's own account: who they are, the display name, the password and the active web sessions.
+import GlobeIcon from '@gtt/ui/icons/globe.svg?component'
 import { ref } from 'vue'
 import ChangePasswordForm from '../components/ChangePasswordForm.vue'
 import DeleteAccountForm from '../components/DeleteAccountForm.vue'
@@ -14,7 +15,18 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
 
 <template>
   <section class="page">
-    <PageHeading>Profile</PageHeading>
+    <div class="page-head">
+      <PageHeading>Profile</PageHeading>
+      <div
+        v-if="sessionState.user?.permissions.includes('stats.view_public')"
+        class="page-head__actions"
+      >
+        <RouterLink class="btn btn--quiet" to="user" :params="{ id: sessionState.user.id }">
+          <GlobeIcon class="icon" aria-hidden="true" />
+          View your public profile
+        </RouterLink>
+      </div>
+    </div>
 
     <section v-if="sessionState.user" class="panel" aria-labelledby="account-title">
       <h2 id="account-title">Account</h2>
@@ -27,11 +39,6 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
         <dd>{{ sessionState.user.roles.join(', ') || 'none' }}</dd>
       </dl>
       <DisplayNameForm />
-      <p v-if="sessionState.user.permissions.includes('stats.view_public')">
-        <RouterLink to="user" :params="{ id: sessionState.user.id }"
-          >View your public profile</RouterLink
-        >
-      </p>
     </section>
 
     <PictureSection />
@@ -49,21 +56,3 @@ const sessions = ref<InstanceType<typeof SessionList> | null>(null)
     </section>
   </section>
 </template>
-
-<style scoped>
-.facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0;
-}
-
-.facts dt {
-  color: var(--color-text-muted);
-}
-
-.facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-</style>

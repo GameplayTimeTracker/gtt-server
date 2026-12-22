@@ -17,27 +17,74 @@ const playedFor = (startedAt: string): string =>
   <ul class="rows">
     <li v-for="entry in entries" :key="entry.id" class="row now-playing">
       <template v-if="!hidePlayer">
-        <UserAvatar :name="publicName(entry.user)" :avatar="entry.user.avatar" />
-        <RouterLink to="user" :params="{ id: entry.user.id }">{{
-          publicName(entry.user)
-        }}</RouterLink>
+        <UserAvatar
+          class="now-playing__avatar"
+          :name="publicName(entry.user)"
+          :avatar="entry.user.avatar"
+          :size="40"
+        />
+        <RouterLink
+          class="name-link now-playing__player"
+          to="user"
+          :params="{ id: entry.user.id }"
+          >{{ publicName(entry.user) }}</RouterLink
+        >
       </template>
-      <GameIcon :sgdb-id="entry.game.sgdb_id" />
-      <span class="now-playing__game">{{ entry.game.name }}</span>
-      <span class="muted now-playing__time">{{ playedFor(entry.started_at) }}</span>
+      <span class="now-playing__what">
+        <GameIcon :name="entry.game.name" :sgdb-id="entry.game.sgdb_id" :size="28" />
+        <span class="now-playing__game">{{ entry.game.name }}</span>
+        <span class="muted now-playing__time">{{ playedFor(entry.started_at) }}</span>
+      </span>
     </li>
   </ul>
 </template>
 
 <style scoped>
-.now-playing__game {
+.now-playing__player {
+  flex: 0 1 14rem;
+}
+
+.now-playing__what {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.now-playing__game {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-weight: 600;
 }
 
 .now-playing__time {
+  margin-left: auto;
   white-space: nowrap;
+}
+
+/*
+ * At a phone's width the player is on one line and the game on the next. The time follows the game when it fits on
+ * that line, and goes under it when it does not (ADR 0093 § 4).
+ */
+@media (max-width: 47.99rem) {
+  .now-playing {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.25rem 0.75rem;
+  }
+
+  .now-playing__avatar {
+    grid-row: 1 / span 2;
+    align-self: start;
+  }
+
+  .now-playing__what {
+    flex-wrap: wrap;
+    gap: 0.125rem 0.5rem;
+  }
+
+  .now-playing__time {
+    margin-left: 0;
+  }
 }
 </style>

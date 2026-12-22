@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // Delete the own account (ADR 0056, ADR 0078). The current password is needed, so a stolen session cookie alone
-// cannot do it, and a second step asks once more. The account is disabled at once, signed out everywhere and hidden
+// cannot do it, and a modal asks once more. The account is disabled at once, signed out everywhere and hidden
 // from other users; an admin can still cancel it until the purge, 30 days later. After the answer the page goes to
 // the login page.
+import { ConfirmDialog } from '@gtt/ui/components'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { useRouter } from '@gtt/ui/router'
-import { nextTick, ref } from 'vue'
+import { ref } from 'vue'
 import { deleteMyAccount } from '../api/endpoints'
 import { useForm } from '../composables/useForm'
 import { clearPending } from '../oauth'
@@ -15,19 +17,16 @@ import TextField from './TextField.vue'
 const router = useRouter<typeof routes>()
 const password = ref('')
 const confirming = ref(false)
-const confirmButton = ref<HTMLButtonElement | null>(null)
 const { formRef, busy, errors, formError, lastError, invalid, submit } = useForm([
   'current_password',
 ])
 
-async function ask(): Promise<void> {
+function ask(): void {
   if (password.value === '') {
     invalid({ current_password: 'Enter your current password to delete the account.' })
     return
   }
   confirming.value = true
-  await nextTick()
-  confirmButton.value?.focus()
 }
 
 async function remove(): Promise<void> {
@@ -62,42 +61,24 @@ async function remove(): Promise<void> {
       label="Current password, to delete the account"
       autocomplete="current-password"
       :error="errors.current_password"
-      :disabled="confirming"
     />
     <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
-    <div
-      v-if="confirming"
-      class="alert confirm"
-      role="alertdialog"
-      aria-labelledby="confirm-text"
-      @keydown.esc="confirming = false"
-    >
-      <p id="confirm-text"><strong>Delete your account? This starts the 30 days.</strong></p>
-      <div class="form-actions">
-        <button
-          ref="confirmButton"
-          type="button"
-          class="btn btn--negative"
-          :disabled="busy"
-          @click="remove"
-        >
-          Yes, delete my account
-        </button>
-        <button type="button" class="btn btn--quiet" :disabled="busy" @click="confirming = false">
-          Cancel
-        </button>
-      </div>
-    </div>
-    <div v-else class="form-actions">
-      <button type="submit" class="btn btn--negative" :disabled="busy">Delete account</button>
+    <div class="form-actions">
+      <button type="submit" class="btn btn--quiet" :disabled="busy">Delete account…</button>
     </div>
   </form>
+  <ConfirmDialog
+    v-if="confirming"
+    title="Delete your account?"
+    confirm-label="Delete my account"
+    :icon="TrashIcon"
+    negative
+    :busy="busy"
+    @confirm="remove"
+    @cancel="confirming = false"
+  >
+    <p>
+      You are signed out everywhere at once. After 30 days the server removes your data for good.
+    </p>
+  </ConfirmDialog>
 </template>
-
-<style scoped>
-.confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-</style>

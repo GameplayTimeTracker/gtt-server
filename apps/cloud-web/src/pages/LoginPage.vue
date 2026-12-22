@@ -33,7 +33,7 @@ async function onSubmit(): Promise<void> {
 <template>
   <section class="page page--narrow">
     <PageHeading>Sign in</PageHeading>
-    <form ref="formRef" class="form" novalidate @submit.prevent="onSubmit">
+    <form ref="formRef" class="panel form" novalidate @submit.prevent="onSubmit">
       <TextField v-model="email" type="email" label="Email" autocomplete="username" />
       <TextField
         v-model="password"
