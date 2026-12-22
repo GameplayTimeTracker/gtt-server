@@ -8,7 +8,9 @@ import {
   PlaytimeChart,
   RANGE_KINDS,
   unitForRange,
+  useRange,
   type ChartType,
+  type PageRangeKind,
 } from '@gtt/ui/chart'
 import { EmptyState, SegmentedControl } from '@gtt/ui/components'
 import ChartIcon from '@gtt/ui/icons/chart.svg?component'
@@ -26,7 +28,6 @@ import { describeError } from '../messages'
 import { hasPlaytime, toChartData } from '../stats/chartData'
 import { useDailyStats } from '../stats/useDailyStats'
 import { usePicture } from '../stats/usePicture'
-import { useRange, type PageRangeKind } from '../stats/useRange'
 import { browserWeekStart } from '../stats/weekStart'
 
 const KIND_LABELS: Record<PageRangeKind, string> = {
