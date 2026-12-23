@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { DailyStats } from '../api/bindings'
 import { GAME_A, GAME_B, userGame } from '../test/fixtures'

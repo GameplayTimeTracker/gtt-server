@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { admin, serverInfo, user } from './test/fixtures'
 import { adminHome, decide, type GuardState } from './guard'

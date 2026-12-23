@@ -1,3 +1,4 @@
+// @vitest-environment node
 // ADR 0017: the web UI draws text and marks on the theme's surfaces, and every pair that it draws is a row of the
 // contrast table (frontend.md § Accessibility baseline). This test keeps it that way, as the desktop's contrast tests
 // do. Every color token that a style of the web UI uses must be one of the tokens below, and every pair of them
